@@ -153,7 +153,7 @@ REST_FRAMEWORK = {
         "user": "300/minute",
         "login": "5/minute",
         "token_refresh": "10/minute",
-        "portal_register": "5/minute",
+        "portal_register": "5/hour",
     },
 }
 

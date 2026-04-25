@@ -6,6 +6,10 @@ def _gen_token():
     return secrets.token_urlsafe(16)
 
 
+def _gen_verification_token():
+    return secrets.token_urlsafe(32)
+
+
 CATEGORIES = (
     ("religious", "Religious"),
     ("medical", "Medical"),
@@ -15,7 +19,7 @@ CATEGORIES = (
 
 
 class DonorRegistration(models.Model):
-    national_id = models.CharField(max_length=20)
+    national_id = models.CharField(max_length=20, unique=True)
     full_name = models.CharField(max_length=200)
     email = models.EmailField()
     dob = models.DateField(null=True, blank=True)
@@ -24,6 +28,17 @@ class DonorRegistration(models.Model):
     qr_token = models.CharField(max_length=32, unique=True, default=_gen_token)
     family_notified = models.BooleanField(default=False)
     family_email = models.EmailField(blank=True, default="")
+    is_verified = models.BooleanField(default=False)
+    verification_token = models.CharField(
+        max_length=64, unique=True, default=_gen_verification_token
+    )
+    coordination_donor = models.OneToOneField(
+        "coordination.Donor",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="portal_registration",
+    )
 
     class Meta:
         ordering = ["-signed_at"]

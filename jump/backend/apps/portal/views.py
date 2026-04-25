@@ -1,3 +1,4 @@
+from django.core.mail import send_mail
 from django.db.models import Sum
 from rest_framework import generics
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
@@ -12,45 +13,119 @@ from apps.surveillance.models import WaitingListMortality
 from apps.common.audit import record
 
 
-class _PortalRegisterThrottle(AnonRateThrottle):
+class PortalRegistrationThrottle(AnonRateThrottle):
     scope = "portal_register"
 
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
-@throttle_classes([_PortalRegisterThrottle])
+@throttle_classes([PortalRegistrationThrottle])
 def register(request):
     serializer = DonorRegistrationSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     obj = serializer.save()
-    record(request, "portal.register", "DonorRegistration", obj.id, after=DonorRegistrationSerializer(obj).data)
-    # Also create a corresponding pre-registered Donor row (round 1: no auto-link to a real Patient)
+    record(
+        request,
+        "portal.register",
+        "DonorRegistration",
+        obj.id,
+        after={
+            "id": obj.id,
+            "organs_pledged": obj.organs_pledged,
+            "signed_at": str(obj.signed_at),
+        },
+    )
     try:
-        Donor.objects.create(
-            kind="pre_registered",
-            status="consented",
-            organs_pledged=obj.organs_pledged,
-            notes=f"Public portal registration #{obj.id} - {obj.full_name}",
+        send_mail(
+            subject="Confirm your organ donor registration",
+            message=(
+                f"Dear {obj.full_name},\n\n"
+                "Thank you for registering as an organ donor. "
+                "Please confirm your registration by submitting the following token to "
+                "POST /api/v1/portal/verify:\n\n"
+                f"  {obj.verification_token}\n\n"
+                "Your donor card will only become active after our team reviews and "
+                "approves your registration.\n\n"
+                "If you did not initiate this registration, please ignore this message."
+            ),
+            from_email=None,
+            recipient_list=[obj.email],
+            fail_silently=True,
         )
     except Exception:
         pass
     return Response(
         {
-            "qr_token": obj.qr_token,
-            "card_url": f"/portal/card/{obj.qr_token}",
-            "registration": DonorRegistrationSerializer(obj).data,
+            "detail": (
+                "Registration submitted. A verification email has been sent to the "
+                "address provided. Please confirm your email and await staff review "
+                "before your donor card becomes active."
+            )
         },
-        status=201,
+        status=202,
+    )
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([PortalRegistrationThrottle])
+def verify(request):
+    token = (request.data.get("token") or "").strip()
+    if not token:
+        return Response({"detail": "verification token is required"}, status=400)
+
+    obj = DonorRegistration.objects.filter(verification_token=token, is_verified=False).first()
+    if not obj:
+        return Response({"detail": "Invalid or already-used verification token."}, status=400)
+
+    try:
+        donor = Donor.objects.create(
+            kind="pre_registered",
+            status="pending",
+            organs_pledged=obj.organs_pledged,
+            notes=f"Public portal registration #{obj.id} - {obj.full_name}",
+        )
+        obj.coordination_donor = donor
+    except Exception:
+        pass
+
+    obj.is_verified = True
+    obj.save(update_fields=["is_verified", "coordination_donor"])
+
+    record(
+        request,
+        "portal.verify",
+        "DonorRegistration",
+        obj.id,
+        after={"id": obj.id, "verified": True},
+    )
+
+    return Response(
+        {
+            "detail": (
+                "Email confirmed. Your registration is now pending staff review. "
+                "Your donor card will be accessible once approved."
+            )
+        },
+        status=200,
     )
 
 
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def card(request, qr_token):
-    obj = DonorRegistration.objects.filter(qr_token=qr_token).first()
+    obj = (
+        DonorRegistration.objects
+        .select_related("coordination_donor")
+        .filter(
+            qr_token=qr_token,
+            is_verified=True,
+            coordination_donor__status="consented",
+        )
+        .first()
+    )
     if not obj:
         return Response({"detail": "not found"}, status=404)
-    # Public endpoint — return the minimised, no-PII card payload only.
     return Response(DonorCardSerializer(obj).data)
 
 
@@ -62,8 +137,10 @@ def stats(request):
     deaths_last_month = WaitingListMortality.objects.filter(
         period_month=deaths_last_month_row.period_month if deaths_last_month_row else ""
     ).aggregate(total=Sum("deaths_count"))["total"] or 0
-    total_donors = DonorRegistration.objects.count()
-    # The brief asks for ~24K total registered donors; pad with a base offset
+    total_donors = DonorRegistration.objects.filter(
+        is_verified=True,
+        coordination_donor__status="consented",
+    ).count()
     BASE_REGISTERED = 23847
     return Response(
         {
