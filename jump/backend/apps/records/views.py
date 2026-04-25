@@ -1,3 +1,4 @@
+import hashlib
 import time
 from django.utils import timezone
 from rest_framework import viewsets, status, generics
@@ -11,7 +12,9 @@ from .serializers import DocumentSerializer, OrganViabilityAssessmentSerializer
 from apps.patients.models import Patient
 
 
-# Canned data so the demo lands well.
+# Canned text-extraction output used for lab reports / prescriptions / radiology
+# narratives — i.e. document kinds whose source is *text*. The imaging path no
+# longer emits these, because OCR-style fields make no sense on a CT slice.
 MOCK_FIELDS = [
     ("patient_name", "Yousef Al-Khatib", 0.97),
     ("national_id", "9871234567", 0.99),
@@ -27,12 +30,95 @@ MOCK_FIELDS = [
     ("sodium_meq_l", "138", 0.94),
 ]
 
-MOCK_FINDINGS = [
-    ("Brainstem haemorrhage", "Acute haemorrhage at the pontine level, consistent with brain death criteria.", "critical", 0.93),
-    ("Heart morphology normal", "No structural defects observed; ventricular function preserved.", "info", 0.91),
-    ("Both kidneys preserved", "No cysts, masses or hydronephrosis. Cortex thickness normal.", "info", 0.95),
-    ("Mild hepatic steatosis", "Diffuse increased echogenicity, grade 1.", "warning", 0.84),
+
+# A small library of plausible CT/MRI/US scenarios. The endpoint picks one by:
+#   1. Looking at the uploaded filename for body-part / pathology keywords.
+#   2. Falling back to a deterministic pick based on the file content hash so
+#      the same image always returns the same scenario (no flicker on re-upload).
+#
+# Each entry: (scenario_id, keyword_list, [(title, description, severity, confidence), ...])
+IMAGING_SCENARIOS = [
+    (
+        "abdomen_kidney_stone",
+        ["kidney", "renal", "stone", "urolith", "calcul", "ureter", "nephro"],
+        [
+            ("Right renal calculus", "8 mm hyperdense focus in the right renal pelvis, Hounsfield ~950, consistent with a non-obstructing calculus.", "warning", 0.94),
+            ("Mild right hydronephrosis", "Grade I dilation of the right collecting system, no perinephric stranding.", "warning", 0.88),
+            ("Left kidney unremarkable", "Normal cortical thickness, no calculi, no masses, symmetric enhancement.", "info", 0.95),
+            ("No free intra-abdominal fluid", "Peritoneal cavity clear; no signs of rupture or active bleeding.", "info", 0.93),
+            ("Liver and spleen normal", "Homogeneous parenchyma, no focal lesions; vascular structures patent.", "info", 0.92),
+        ],
+    ),
+    (
+        "brain_haemorrhage",
+        ["brain", "head", "skull", "ich", "cva", "stroke", "cerebral", "intracranial", "subdural", "epidural"],
+        [
+            ("Brainstem haemorrhage", "Acute haemorrhage at the pontine level, consistent with brain death criteria.", "critical", 0.93),
+            ("Effaced basal cisterns", "Diffuse cerebral oedema; loss of grey-white differentiation.", "critical", 0.90),
+            ("No midline shift", "Symmetric ventricular system; no acute herniation.", "info", 0.91),
+            ("Skull and scalp intact", "No fractures or extracranial haematoma.", "info", 0.95),
+        ],
+    ),
+    (
+        "chest_pulmonary_nodule",
+        ["lung", "chest", "thorax", "pulmonary", "nodule", "mass", "tumor", "tumour"],
+        [
+            ("Right upper lobe nodule", "12 mm spiculated solid nodule in the apical segment, suspicious for primary lung neoplasm.", "critical", 0.89),
+            ("Mediastinal lymphadenopathy", "Subcarinal node measuring 14 mm short axis; PET correlation recommended.", "warning", 0.83),
+            ("No pleural effusion", "Pleural spaces clear bilaterally.", "info", 0.94),
+            ("Cardiac silhouette normal", "No pericardial effusion, normal great-vessel calibre.", "info", 0.92),
+        ],
+    ),
+    (
+        "cardiac_ct",
+        ["cardiac", "heart", "coronary", "angio", "cta"],
+        [
+            ("LAD calcified plaque", "Mild calcified plaque in proximal LAD, ~30% luminal narrowing.", "warning", 0.87),
+            ("RCA and LCx unobstructed", "No significant stenosis; vessel walls smooth.", "info", 0.93),
+            ("Left ventricular function preserved", "Estimated EF 58%, normal wall motion.", "info", 0.91),
+            ("No pericardial effusion", "Pericardial sac clear.", "info", 0.95),
+        ],
+    ),
+    (
+        "abdomen_trauma",
+        ["trauma", "rta", "blunt", "laceration", "rupture", "haemoperitoneum", "spleen"],
+        [
+            ("Splenic laceration grade III", "Linear hypodensity through the splenic parenchyma, ~3 cm depth.", "critical", 0.91),
+            ("Peri-splenic haematoma", "Crescentic fluid collection adjacent to the spleen, ~120 mL.", "critical", 0.88),
+            ("Free fluid in pelvis", "Moderate volume of high-density fluid in the cul-de-sac, suspicious for haemoperitoneum.", "warning", 0.85),
+            ("Solid organs otherwise intact", "Liver, kidneys and pancreas without focal injury.", "info", 0.90),
+        ],
+    ),
+    (
+        "abdomen_normal",
+        ["abdomen", "abd", "normal", "screening", "follow"],
+        [
+            ("No acute intra-abdominal pathology", "Bowel loops normal calibre, no obstruction or pneumoperitoneum.", "info", 0.94),
+            ("Liver and spleen unremarkable", "Normal size, homogeneous parenchyma, no focal lesions.", "info", 0.95),
+            ("Both kidneys symmetric", "Normal cortex, no hydronephrosis or calculi.", "info", 0.94),
+            ("Vascular structures patent", "Aorta and IVC normal calibre, no aneurysm or thrombus.", "info", 0.93),
+        ],
+    ),
 ]
+
+
+def _pick_imaging_scenario(filename: str, file_bytes: bytes):
+    """Choose an imaging scenario from the filename, falling back to a hash-based pick."""
+    name = (filename or "").lower()
+    for scenario_id, keywords, findings in IMAGING_SCENARIOS:
+        if any(kw in name for kw in keywords):
+            return scenario_id, findings
+
+    # Deterministic fallback: hash the bytes so the same image always picks the
+    # same scenario across re-uploads. Excludes the brain-haemorrhage scenario
+    # from random picks because it is the donor-prep flow and only fits when
+    # explicitly indicated by the filename.
+    pickable = [s for s in IMAGING_SCENARIOS if s[0] != "brain_haemorrhage"]
+    if not file_bytes:
+        return pickable[0][0], pickable[0][2]
+    digest = hashlib.sha1(file_bytes).digest()
+    idx = digest[0] % len(pickable)
+    return pickable[idx][0], pickable[idx][2]
 
 MOCK_VIABILITY = [
     ("heart",   "suitable",     "EF 58%, no structural defects, age 44, no inotropes >24h.", 0.92),
@@ -92,6 +178,21 @@ class DocumentViewSet(viewsets.ModelViewSet):
         if not patient:
             return Response({"detail": "patient not found"}, status=404)
 
+        # Read the uploaded bytes once so we can both persist the file and
+        # hash it for deterministic scenario selection on imaging uploads.
+        filename = ""
+        file_bytes = b""
+        if file is not None:
+            filename = getattr(file, "name", "") or ""
+            try:
+                file_bytes = file.read()
+            finally:
+                # Rewind so Django's storage backend can still write it out.
+                try:
+                    file.seek(0)
+                except Exception:
+                    pass
+
         doc = Document.objects.create(
             patient=patient,
             uploaded_by=request.user if request.user.is_authenticated else None,
@@ -103,11 +204,27 @@ class DocumentViewSet(viewsets.ModelViewSet):
 
         time.sleep(1)
 
-        for k, v, c in MOCK_FIELDS:
-            ExtractedField.objects.create(document=doc, field_key=k, field_value=v, confidence=c)
-        if kind in ("imaging", "radiology_report"):
-            for t, d, s, c in MOCK_FINDINGS:
-                ImagingFinding.objects.create(document=doc, title=t, description=d, severity=s, confidence=c)
+        # Imaging uploads (CT/MRI/US) have no readable text — only structured
+        # findings. Text-bearing documents (lab reports, prescriptions, dictated
+        # radiology reports) get the OCR field extraction.
+        if kind == "imaging":
+            scenario_id, findings = _pick_imaging_scenario(filename, file_bytes)
+            for title, description, severity, confidence in findings:
+                ImagingFinding.objects.create(
+                    document=doc, title=title, description=description,
+                    severity=severity, confidence=confidence,
+                )
+        else:
+            for k, v, c in MOCK_FIELDS:
+                ExtractedField.objects.create(document=doc, field_key=k, field_value=v, confidence=c)
+            if kind == "radiology_report":
+                # Radiology reports are dictated text; reuse the brain scenario
+                # since the canned MOCK_FIELDS already describe a CVA donor.
+                for title, description, severity, confidence in IMAGING_SCENARIOS[1][2]:
+                    ImagingFinding.objects.create(
+                        document=doc, title=title, description=description,
+                        severity=severity, confidence=confidence,
+                    )
 
         doc.status = "processed"
         doc.ocr_completed_at = timezone.now()

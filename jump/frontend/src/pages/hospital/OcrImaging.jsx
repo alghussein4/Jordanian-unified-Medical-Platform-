@@ -43,6 +43,12 @@ export default function OcrImaging() {
   return (
     <div>
       <PageHeader title={t("nav_imaging")} subtitle="CT, MRI, and ultrasound — read in seconds, structured for action." />
+      <div className="rounded-xl border border-border bg-surface-2/40 px-4 py-3 mb-4 text-xs text-muted flex items-start gap-3">
+        <span className="mt-0.5"><Icon name="info" /></span>
+        <div>
+          <strong className="text-fg">Demo mode.</strong> Findings shown below are illustrative scenarios picked from the file's name and content hash, not the output of a live medical-imaging model. Production deployment would route the upload to an FDA / CE-marked analysis service.
+        </div>
+      </div>
       <div className="grid lg:grid-cols-3 gap-4">
         <Card>
           <h2 className="display text-lg font-semibold mb-4">Upload imaging</h2>
@@ -56,6 +62,7 @@ export default function OcrImaging() {
             <div>
               <label>Image / DICOM</label>
               <input type="file" onChange={(e)=>setFile(e.target.files?.[0] || null)} />
+              <p className="text-xs text-muted mt-1">Tip: include a body part or pathology in the filename (e.g. <code>kidney_stone.jpg</code>, <code>lung_nodule.png</code>) and the demo will pick the matching scenario.</p>
             </div>
             <Button type="submit" disabled={busy || !patientId}>
               {busy ? t("records_processing") : "Analyse"}
