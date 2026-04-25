@@ -1,7 +1,19 @@
-"""Seed JUMP with demo data so the app is fully demoable on first run."""
+"""Seed JUMP with demo data so the app is fully demoable on first run.
 
+This script is a *one-shot loader*: it wipes the database and inserts a fresh
+set of demo rows so every screen has realistic data to render. Once the
+script finishes, the running app reads exclusively from Postgres — this file
+is never consulted at request time.
+
+All static fixture data (governorates, hospitals, staff names, patient name
+pools) lives in `jump/backend/fixtures/seed_data.json` so it can be edited
+without touching Python source.
+"""
+
+import json
 import random
 from datetime import date, datetime, timedelta, timezone as dt_tz
+from pathlib import Path
 
 from django.core.management.base import BaseCommand
 from django.db import transaction
@@ -20,101 +32,31 @@ from apps.surveillance.models import (
 from apps.portal.models import DonorRegistration, PortalFAQ
 
 
-# Twelve Jordanian governorates with rough centroids
-GOVERNORATES = [
-    ("Amman",      "عمّان",     31.95, 35.93),
-    ("Irbid",      "إربد",      32.55, 35.85),
-    ("Zarqa",      "الزرقاء",   32.07, 36.09),
-    ("Aqaba",      "العقبة",    29.53, 35.00),
-    ("Mafraq",     "المفرق",    32.34, 36.21),
-    ("Balqa",      "البلقاء",   32.04, 35.73),
-    ("Karak",      "الكرك",     31.18, 35.70),
-    ("Madaba",     "مادبا",     31.72, 35.79),
-    ("Jerash",     "جرش",       32.27, 35.89),
-    ("Ajloun",     "عجلون",     32.33, 35.75),
-    ("Tafilah",    "الطفيلة",    30.83, 35.61),
-    ("Ma'an",      "معان",      30.19, 35.73),
-]
-
-HOSPITALS = [
-    ("King Hussein Medical Center",      "مدينة الحسين الطبية",        "Amman",  True,  31.96, 35.86),
-    ("Jordan University Hospital",       "مستشفى الجامعة الأردنية",   "Amman",  True,  31.99, 35.87),
-    ("King Abdullah University Hospital","مستشفى الملك عبدالله الجامعي","Irbid",  True,  32.49, 35.97),
-    ("Prince Hashem Hospital",           "مستشفى الأمير هاشم",         "Aqaba",  False, 29.53, 35.00),
-    ("Zarqa Government Hospital",        "مستشفى الزرقاء الحكومي",     "Zarqa",  True,  32.07, 36.09),
-    ("Madaba Public Hospital",           "مستشفى مادبا الحكومي",       "Madaba", False, 31.72, 35.79),
-]
-
-DEMO_USERS = [
-    # The three demo accounts that match the credentials shown in the README
-    # and on the login screen. These never change.
-    ("doctor@jump.jo", "Dr. Layla Haddad",   "DOCTOR",   0),
-    ("lab@jump.jo",    "Tech Omar Tarawneh", "LAB_TECH", 0),
-    ("moh@jump.jo",    "Coord. Rania Saleh", "MOH",      None),
-]
-
-# Additional realistic staff so the MoH "Users" page reflects a true national
-# transplant network — clinicians and lab techs at each authorized hospital,
-# plus a small MoH coordination team. All accounts share DEMO_PASSWORD.
-EXTRA_STAFF = [
-    # Dr. <name>, role, hospital index (0..5 from HOSPITALS list)
-    ("Dr. Khalid Bishara",       "DOCTOR",   0),
-    ("Dr. Maya Al-Faisal",       "DOCTOR",   0),
-    ("Dr. Faris Mansour",        "DOCTOR",   1),
-    ("Dr. Sara Hijazi",          "DOCTOR",   1),
-    ("Dr. Tariq Al-Qudah",       "DOCTOR",   2),
-    ("Dr. Hala Khasawneh",       "DOCTOR",   2),
-    ("Dr. Yousef Al-Majali",     "DOCTOR",   3),
-    ("Dr. Lina Touqan",          "DOCTOR",   4),
-    ("Dr. Marwan Al-Hourani",    "DOCTOR",   4),
-    ("Dr. Nadia Al-Zoubi",       "DOCTOR",   5),
-    ("Dr. Walid Sabbagh",        "DOCTOR",   1),
-    ("Dr. Reem Barakat",         "DOCTOR",   2),
-
-    ("Tech Hassan Younes",       "LAB_TECH", 0),
-    ("Tech Dana Sayegh",         "LAB_TECH", 1),
-    ("Tech Bashar Habash",       "LAB_TECH", 1),
-    ("Tech Nour Khoury",         "LAB_TECH", 2),
-    ("Tech Karim Daher",         "LAB_TECH", 2),
-    ("Tech Iman Abu-Ghosh",      "LAB_TECH", 3),
-    ("Tech Ziad Halaby",         "LAB_TECH", 4),
-    ("Tech Lubna Nashashibi",    "LAB_TECH", 4),
-    ("Tech Adel Dabbas",         "LAB_TECH", 5),
-    ("Tech Ibrahim Hammad",      "LAB_TECH", 0),
-
-    ("Coord. Heba Al-Bashir",    "MOH",      None),
-    ("Coord. Munir Al-Awwad",    "MOH",      None),
-    ("Coord. Razan Al-Saadi",    "MOH",      None),
-    ("Coord. Saif Al-Tamimi",    "MOH",      None),
-]
+# Resolve the fixtures file relative to the Django project root so it works
+# regardless of the working directory the command is invoked from.
+FIXTURES_PATH = Path(__file__).resolve().parents[4] / "fixtures" / "seed_data.json"
 
 DEMO_PASSWORD = "JumpDemo!2026"
 
-PATIENT_FIRST = [
-    "Yousef","Layla","Omar","Hala","Khaled","Nour","Aya","Mohammad","Salma","Faris",
-    "Sara","Tariq","Lina","Khalil","Nadia","Bashar","Maya","Walid","Rana","Hassan",
-    "Mariam","Dana","Karim","Lara","Issa","Hadi","Reem","Samir","Yara","Anas",
-    "Lubna","Adel","Heba","Ziad","Noor","Marwan","Diana","Rami","Farah","Ibrahim",
-    "Razan","Jamal","Hanin","Saeed","Tala","Munir","Iman","Basel","Maha","Saif",
-]
-PATIENT_LAST = [
-    "Al-Khatib","Mansour","Saleh","Tarawneh","Haddad","Nasser","Khoury","Odeh","Awad","Al-Nasr",
-    "Sabbagh","Hijazi","Qasem","Sweis","Masarweh","Bishara","Al-Faisal","Habash","Tahboub","Atiyeh",
-    "Younes","Sayegh","Daher","Hammad","Al-Qudah","Ammari","Zaghloul","Barakat","Shami","Khasawneh",
-    "Abu-Ghosh","Nashashibi","Dabbas","Halaby","Touqan","Al-Majali","Rifai","Al-Hourani","Khaffaf","Al-Zoubi",
-    "Hamad","Al-Bakri","Sharif","Al-Saadi","Mahmoud","Al-Awwad","Khalifeh","Al-Bashir","Al-Tamimi","Hijazin",
-]
-ARABIC_NAMES = [
-    "يوسف الخطيب","ليلى منصور","عمر صالح","هلى طروانة","خالد حداد","نور ناصر","آية خوري","محمد عودة","سلمى عواد","فارس النصر",
-    "سارة الصباغ","طارق حجازي","لينا قاسم","خليل سويس","نادية مصاروة","بشار بشارة","مايا الفيصل","وليد حباش","رنا تهبوب","حسن عطية",
-    "مريم يونس","دانا صايغ","كريم ضاهر","لارا حماد","عيسى القضاة","هادي العماري","ريم زغلول","سمير بركات","يارا الشامي","أنس الخصاونة",
-    "لبنى أبو غوش","عادل النشاشيبي","هبة دباس","زياد حلبي","نور توقان","مروان المجالي","ديانا الرفاعي","رامي الحوراني","فرح الخفاف","إبراهيم الزعبي",
-    "رزان حمد","جمال البكري","حنين شريف","سعيد السعدي","تالا محمود","منير العواد","إيمان خليفة","باسل البشير","مها التميمي","سيف هجازين",
-]
+# Domain enums — these are not "data" but the canonical valid values used
+# throughout the application. They stay in code on purpose.
+BLOOD_TYPES = ["O+", "A+", "B+", "AB+", "O-", "A-", "B-", "AB-"]
+ORGANS = ["heart", "liver", "kidney", "lungs", "pancreas", "cornea"]
+URGENCIES = ["routine", "urgent", "critical"]
 
-BLOOD_TYPES = ["O+","A+","B+","AB+","O-","A-","B-","AB-"]
-ORGANS = ["heart","liver","kidney","lungs","pancreas","cornea"]
-URGENCIES = ["routine","urgent","critical"]
+
+def load_fixtures():
+    """Load and lightly validate the JSON fixture file."""
+    with FIXTURES_PATH.open(encoding="utf-8") as fh:
+        data = json.load(fh)
+    required = {
+        "governorates", "hospitals", "demo_users", "extra_staff",
+        "patient_first_names", "patient_last_names", "patient_arabic_names",
+    }
+    missing = required - data.keys()
+    if missing:
+        raise RuntimeError(f"seed_data.json is missing keys: {sorted(missing)}")
+    return data
 
 
 def gj_polygon(lat, lng, size=0.25):
@@ -162,36 +104,46 @@ class Command(BaseCommand):
 
         random.seed(2026)
 
+        # Load every static fixture (governorates, hospitals, staff names,
+        # patient name pools) from the external JSON file. After this point
+        # there is no inline data in this script — only DB writes.
+        fixtures = load_fixtures()
+        self.stdout.write(f"Loaded fixtures from {FIXTURES_PATH.name}")
+
         self.stdout.write("Creating governorates...")
         govs = {}
-        for en, ar, lat, lng in GOVERNORATES:
+        for entry in fixtures["governorates"]:
             g = Governorate.objects.create(
-                name_en=en, name_ar=ar,
-                centroid_lat=lat, centroid_lng=lng,
-                geojson=gj_polygon(lat, lng),
+                name_en=entry["name_en"], name_ar=entry["name_ar"],
+                centroid_lat=entry["lat"], centroid_lng=entry["lng"],
+                geojson=gj_polygon(entry["lat"], entry["lng"]),
             )
-            govs[en] = g
+            govs[entry["name_en"]] = g
 
         self.stdout.write("Creating hospitals...")
         hospitals = []
-        for name_en, name_ar, gov, auth, lat, lng in HOSPITALS:
+        for entry in fixtures["hospitals"]:
             h = Hospital.objects.create(
-                name_en=name_en, name_ar=name_ar, governorate=gov,
-                is_transplant_authorized=auth, lat=lat, lng=lng,
+                name_en=entry["name_en"], name_ar=entry["name_ar"],
+                governorate=entry["governorate"],
+                is_transplant_authorized=entry["is_transplant_authorized"],
+                lat=entry["lat"], lng=entry["lng"],
             )
             hospitals.append(h)
 
         self.stdout.write("Creating demo users...")
-        for email, name, role, hosp_idx in DEMO_USERS:
+        for entry in fixtures["demo_users"]:
+            hosp_idx = entry["hospital_index"]
             u = User(
-                email=email, full_name=name, role=role,
+                email=entry["email"], full_name=entry["full_name"], role=entry["role"],
                 hospital=hospitals[hosp_idx] if hosp_idx is not None else None,
             )
             u.set_password(DEMO_PASSWORD)
             u.save()
 
         self.stdout.write("Creating extra staff so the network looks realistic...")
-        for name, role, hosp_idx in EXTRA_STAFF:
+        for entry in fixtures["extra_staff"]:
+            name = entry["full_name"]
             # Build a plausible work email from the person's name. Strip the
             # "Dr."/"Tech"/"Coord." prefix so the email reads like a real one.
             local = (
@@ -201,10 +153,11 @@ class Command(BaseCommand):
                 .replace(" ", ".")
                 .replace("'", "")
             )
+            hosp_idx = entry["hospital_index"]
             u = User(
                 email=f"{local}@jump.jo",
                 full_name=name,
-                role=role,
+                role=entry["role"],
                 hospital=hospitals[hosp_idx] if hosp_idx is not None else None,
             )
             u.set_password(DEMO_PASSWORD)
@@ -213,13 +166,17 @@ class Command(BaseCommand):
         doctor = User.objects.get(email="doctor@jump.jo")
 
         self.stdout.write("Creating patients...")
+        patient_first = fixtures["patient_first_names"]
+        patient_last = fixtures["patient_last_names"]
+        patient_arabic = fixtures["patient_arabic_names"]
+        governorate_names = [entry["name_en"] for entry in fixtures["governorates"]]
         patients = []
         # 50 simulated patients spread across all governorates and blood types,
         # with realistic name variety for demos.
         for i in range(50):
-            first = PATIENT_FIRST[i % len(PATIENT_FIRST)]
-            last = PATIENT_LAST[(i * 7) % len(PATIENT_LAST)]
-            ar = ARABIC_NAMES[i % len(ARABIC_NAMES)]
+            first = patient_first[i % len(patient_first)]
+            last = patient_last[(i * 7) % len(patient_last)]
+            ar = patient_arabic[i % len(patient_arabic)]
             p = Patient.objects.create(
                 national_id=f"98700{1000+i:05d}",
                 full_name_en=f"{first} {last}",
@@ -227,7 +184,7 @@ class Command(BaseCommand):
                 dob=date(1960 + (i % 40), 1 + (i % 12), 1 + (i % 28)),
                 blood_type=BLOOD_TYPES[i % len(BLOOD_TYPES)],
                 sex="M" if i % 2 == 0 else "F",
-                governorate=GOVERNORATES[i % len(GOVERNORATES)][0],
+                governorate=governorate_names[i % len(governorate_names)],
                 registered_by=doctor,
             )
             patients.append(p)
@@ -496,7 +453,7 @@ class Command(BaseCommand):
         for i in range(30):
             DonorRegistration.objects.create(
                 national_id=f"98800{2000+i:05d}",
-                full_name=f"{PATIENT_FIRST[i % len(PATIENT_FIRST)]} {PATIENT_LAST[(i+3) % len(PATIENT_LAST)]}",
+                full_name=f"{patient_first[i % len(patient_first)]} {patient_last[(i+3) % len(patient_last)]}",
                 email=f"donor{i}@example.jo",
                 dob=date(1980 + (i % 30), 1 + (i % 12), 1 + (i % 28)),
                 organs_pledged=random.sample(ORGANS, k=random.randint(2, 6)),

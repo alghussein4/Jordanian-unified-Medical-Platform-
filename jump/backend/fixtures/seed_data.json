@@ -1,0 +1,87 @@
+{
+  "_comment": "All static demo data used by `manage.py seed` to populate the JUMP database. Once seeded, the app reads exclusively from Postgres; this file is consulted only when (re)building a fresh demo dataset.",
+  "_password_for_all_demo_accounts": "JumpDemo!2026",
+
+  "governorates": [
+    {"name_en": "Amman",   "name_ar": "عمّان",     "lat": 31.95, "lng": 35.93},
+    {"name_en": "Irbid",   "name_ar": "إربد",      "lat": 32.55, "lng": 35.85},
+    {"name_en": "Zarqa",   "name_ar": "الزرقاء",   "lat": 32.07, "lng": 36.09},
+    {"name_en": "Aqaba",   "name_ar": "العقبة",    "lat": 29.53, "lng": 35.00},
+    {"name_en": "Mafraq",  "name_ar": "المفرق",    "lat": 32.34, "lng": 36.21},
+    {"name_en": "Balqa",   "name_ar": "البلقاء",   "lat": 32.04, "lng": 35.73},
+    {"name_en": "Karak",   "name_ar": "الكرك",     "lat": 31.18, "lng": 35.70},
+    {"name_en": "Madaba",  "name_ar": "مادبا",     "lat": 31.72, "lng": 35.79},
+    {"name_en": "Jerash",  "name_ar": "جرش",       "lat": 32.27, "lng": 35.89},
+    {"name_en": "Ajloun",  "name_ar": "عجلون",     "lat": 32.33, "lng": 35.75},
+    {"name_en": "Tafilah", "name_ar": "الطفيلة",    "lat": 30.83, "lng": 35.61},
+    {"name_en": "Ma'an",   "name_ar": "معان",      "lat": 30.19, "lng": 35.73}
+  ],
+
+  "hospitals": [
+    {"name_en": "King Hussein Medical Center",       "name_ar": "مدينة الحسين الطبية",        "governorate": "Amman",  "is_transplant_authorized": true,  "lat": 31.96, "lng": 35.86},
+    {"name_en": "Jordan University Hospital",        "name_ar": "مستشفى الجامعة الأردنية",   "governorate": "Amman",  "is_transplant_authorized": true,  "lat": 31.99, "lng": 35.87},
+    {"name_en": "King Abdullah University Hospital", "name_ar": "مستشفى الملك عبدالله الجامعي","governorate": "Irbid",  "is_transplant_authorized": true,  "lat": 32.49, "lng": 35.97},
+    {"name_en": "Prince Hashem Hospital",            "name_ar": "مستشفى الأمير هاشم",         "governorate": "Aqaba",  "is_transplant_authorized": false, "lat": 29.53, "lng": 35.00},
+    {"name_en": "Zarqa Government Hospital",         "name_ar": "مستشفى الزرقاء الحكومي",     "governorate": "Zarqa",  "is_transplant_authorized": true,  "lat": 32.07, "lng": 36.09},
+    {"name_en": "Madaba Public Hospital",            "name_ar": "مستشفى مادبا الحكومي",       "governorate": "Madaba", "is_transplant_authorized": false, "lat": 31.72, "lng": 35.79}
+  ],
+
+  "demo_users": [
+    {"email": "doctor@jump.jo", "full_name": "Dr. Layla Haddad",   "role": "DOCTOR",   "hospital_index": 0},
+    {"email": "lab@jump.jo",    "full_name": "Tech Omar Tarawneh", "role": "LAB_TECH", "hospital_index": 0},
+    {"email": "moh@jump.jo",    "full_name": "Coord. Rania Saleh", "role": "MOH",      "hospital_index": null}
+  ],
+
+  "extra_staff": [
+    {"full_name": "Dr. Khalid Bishara",      "role": "DOCTOR",   "hospital_index": 0},
+    {"full_name": "Dr. Maya Al-Faisal",      "role": "DOCTOR",   "hospital_index": 0},
+    {"full_name": "Dr. Faris Mansour",       "role": "DOCTOR",   "hospital_index": 1},
+    {"full_name": "Dr. Sara Hijazi",         "role": "DOCTOR",   "hospital_index": 1},
+    {"full_name": "Dr. Tariq Al-Qudah",      "role": "DOCTOR",   "hospital_index": 2},
+    {"full_name": "Dr. Hala Khasawneh",      "role": "DOCTOR",   "hospital_index": 2},
+    {"full_name": "Dr. Yousef Al-Majali",    "role": "DOCTOR",   "hospital_index": 3},
+    {"full_name": "Dr. Lina Touqan",         "role": "DOCTOR",   "hospital_index": 4},
+    {"full_name": "Dr. Marwan Al-Hourani",   "role": "DOCTOR",   "hospital_index": 4},
+    {"full_name": "Dr. Nadia Al-Zoubi",      "role": "DOCTOR",   "hospital_index": 5},
+    {"full_name": "Dr. Walid Sabbagh",       "role": "DOCTOR",   "hospital_index": 1},
+    {"full_name": "Dr. Reem Barakat",        "role": "DOCTOR",   "hospital_index": 2},
+    {"full_name": "Tech Hassan Younes",      "role": "LAB_TECH", "hospital_index": 0},
+    {"full_name": "Tech Dana Sayegh",        "role": "LAB_TECH", "hospital_index": 1},
+    {"full_name": "Tech Bashar Habash",      "role": "LAB_TECH", "hospital_index": 1},
+    {"full_name": "Tech Nour Khoury",        "role": "LAB_TECH", "hospital_index": 2},
+    {"full_name": "Tech Karim Daher",        "role": "LAB_TECH", "hospital_index": 2},
+    {"full_name": "Tech Iman Abu-Ghosh",     "role": "LAB_TECH", "hospital_index": 3},
+    {"full_name": "Tech Ziad Halaby",        "role": "LAB_TECH", "hospital_index": 4},
+    {"full_name": "Tech Lubna Nashashibi",   "role": "LAB_TECH", "hospital_index": 4},
+    {"full_name": "Tech Adel Dabbas",        "role": "LAB_TECH", "hospital_index": 5},
+    {"full_name": "Tech Ibrahim Hammad",     "role": "LAB_TECH", "hospital_index": 0},
+    {"full_name": "Coord. Heba Al-Bashir",   "role": "MOH",      "hospital_index": null},
+    {"full_name": "Coord. Munir Al-Awwad",   "role": "MOH",      "hospital_index": null},
+    {"full_name": "Coord. Razan Al-Saadi",   "role": "MOH",      "hospital_index": null},
+    {"full_name": "Coord. Saif Al-Tamimi",   "role": "MOH",      "hospital_index": null}
+  ],
+
+  "patient_first_names": [
+    "Yousef","Layla","Omar","Hala","Khaled","Nour","Aya","Mohammad","Salma","Faris",
+    "Sara","Tariq","Lina","Khalil","Nadia","Bashar","Maya","Walid","Rana","Hassan",
+    "Mariam","Dana","Karim","Lara","Issa","Hadi","Reem","Samir","Yara","Anas",
+    "Lubna","Adel","Heba","Ziad","Noor","Marwan","Diana","Rami","Farah","Ibrahim",
+    "Razan","Jamal","Hanin","Saeed","Tala","Munir","Iman","Basel","Maha","Saif"
+  ],
+
+  "patient_last_names": [
+    "Al-Khatib","Mansour","Saleh","Tarawneh","Haddad","Nasser","Khoury","Odeh","Awad","Al-Nasr",
+    "Sabbagh","Hijazi","Qasem","Sweis","Masarweh","Bishara","Al-Faisal","Habash","Tahboub","Atiyeh",
+    "Younes","Sayegh","Daher","Hammad","Al-Qudah","Ammari","Zaghloul","Barakat","Shami","Khasawneh",
+    "Abu-Ghosh","Nashashibi","Dabbas","Halaby","Touqan","Al-Majali","Rifai","Al-Hourani","Khaffaf","Al-Zoubi",
+    "Hamad","Al-Bakri","Sharif","Al-Saadi","Mahmoud","Al-Awwad","Khalifeh","Al-Bashir","Al-Tamimi","Hijazin"
+  ],
+
+  "patient_arabic_names": [
+    "يوسف الخطيب","ليلى منصور","عمر صالح","هلى طروانة","خالد حداد","نور ناصر","آية خوري","محمد عودة","سلمى عواد","فارس النصر",
+    "سارة الصباغ","طارق حجازي","لينا قاسم","خليل سويس","نادية مصاروة","بشار بشارة","مايا الفيصل","وليد حباش","رنا تهبوب","حسن عطية",
+    "مريم يونس","دانا صايغ","كريم ضاهر","لارا حماد","عيسى القضاة","هادي العماري","ريم زغلول","سمير بركات","يارا الشامي","أنس الخصاونة",
+    "لبنى أبو غوش","عادل النشاشيبي","هبة دباس","زياد حلبي","نور توقان","مروان المجالي","ديانا الرفاعي","رامي الحوراني","فرح الخفاف","إبراهيم الزعبي",
+    "رزان حمد","جمال البكري","حنين شريف","سعيد السعدي","تالا محمود","منير العواد","إيمان خليفة","باسل البشير","مها التميمي","سيف هجازين"
+  ]
+}
