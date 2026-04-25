@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import time
 from django.utils import timezone
 from rest_framework import viewsets, status, generics
@@ -9,7 +10,10 @@ from rest_framework.response import Response
 
 from .models import Document, ExtractedField, ImagingFinding, OrganViabilityAssessment
 from .serializers import DocumentSerializer, OrganViabilityAssessmentSerializer
+from .vision_ai import analyse_image, VisionUnavailable
 from apps.patients.models import Patient
+
+logger = logging.getLogger(__name__)
 
 
 # Canned text-extraction output used for lab reports / prescriptions / radiology
@@ -179,11 +183,13 @@ class DocumentViewSet(viewsets.ModelViewSet):
             return Response({"detail": "patient not found"}, status=404)
 
         # Read the uploaded bytes once so we can both persist the file and
-        # hash it for deterministic scenario selection on imaging uploads.
+        # feed the same bytes to the vision model / scenario picker.
         filename = ""
+        content_type = ""
         file_bytes = b""
         if file is not None:
             filename = getattr(file, "name", "") or ""
+            content_type = getattr(file, "content_type", "") or ""
             try:
                 file_bytes = file.read()
             finally:
@@ -202,19 +208,32 @@ class DocumentViewSet(viewsets.ModelViewSet):
             ocr_started_at=timezone.now(),
         )
 
-        time.sleep(1)
-
         # Imaging uploads (CT/MRI/US) have no readable text — only structured
         # findings. Text-bearing documents (lab reports, prescriptions, dictated
         # radiology reports) get the OCR field extraction.
         if kind == "imaging":
-            scenario_id, findings = _pick_imaging_scenario(filename, file_bytes)
+            findings = []
+            try:
+                ai_findings, ai_meta = analyse_image(file_bytes, content_type, filename)
+                findings = ai_findings
+                logger.info(
+                    "Vision AI: %s findings (modality=%s, region=%s, model=%s) for %s",
+                    len(findings), ai_meta.get("modality"), ai_meta.get("body_region"),
+                    ai_meta.get("model"), filename,
+                )
+            except VisionUnavailable as e:
+                logger.warning("Vision AI unavailable, falling back to scenario picker: %s", e)
+                # Slight delay so the UI's "processing" spinner doesn't flash.
+                time.sleep(1)
+                _, findings = _pick_imaging_scenario(filename, file_bytes)
+
             for title, description, severity, confidence in findings:
                 ImagingFinding.objects.create(
                     document=doc, title=title, description=description,
                     severity=severity, confidence=confidence,
                 )
         else:
+            time.sleep(1)
             for k, v, c in MOCK_FIELDS:
                 ExtractedField.objects.create(document=doc, field_key=k, field_value=v, confidence=c)
             if kind == "radiology_report":

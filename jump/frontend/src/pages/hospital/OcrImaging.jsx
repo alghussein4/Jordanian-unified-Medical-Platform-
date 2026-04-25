@@ -46,7 +46,7 @@ export default function OcrImaging() {
       <div className="rounded-xl border border-border bg-surface-2/40 px-4 py-3 mb-4 text-xs text-muted flex items-start gap-3">
         <span className="mt-0.5 text-primary"><Icon.Info /></span>
         <div>
-          <strong className="text-fg">Demo mode.</strong> Findings shown below are illustrative scenarios picked from the file's name and content hash, not the output of a live medical-imaging model. Production deployment would route the upload to an FDA / CE-marked analysis service.
+          <strong className="text-fg">AI-assisted reading.</strong> Findings are produced by Anthropic Claude vision in real time from the uploaded image. This is a general-purpose vision model, not an FDA / CE-marked radiology device — treat output as decision support, not diagnosis. If the AI service is unavailable, the page falls back to illustrative scenarios picked from the filename.
         </div>
       </div>
       <div className="grid lg:grid-cols-3 gap-4">
