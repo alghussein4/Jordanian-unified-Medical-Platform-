@@ -1,0 +1,249 @@
+{
+  "info": {
+    "name": "JUMP — Jordanian Unified Medical Platform",
+    "description": "Full REST surface of the JUMP backend (DRF). Set the `base_url`, `email`, and `password` collection variables, run the **Auth → Login** request first, and the access token is captured automatically into `{{access_token}}` for the rest of the calls.",
+    "_postman_id": "jump-2026-04-collection",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url",       "value": "http://localhost:8000/api/v1" },
+    { "key": "email",          "value": "moh@jump.jo" },
+    { "key": "password",       "value": "JumpDemo!2026" },
+    { "key": "access_token",   "value": "" },
+    { "key": "refresh_token",  "value": "" },
+    { "key": "patient_id",     "value": "1" },
+    { "key": "donor_id",       "value": "1" },
+    { "key": "match_id",       "value": "1" },
+    { "key": "document_id",    "value": "1" },
+    { "key": "qr_token",       "value": "demo" }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{access_token}}", "type": "string" }]
+  },
+  "item": [
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Login",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json.access)  pm.collectionVariables.set('access_token', json.access);",
+                  "if (json.refresh) pm.collectionVariables.set('refresh_token', json.refresh);",
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Refresh access token",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/auth/refresh",
+            "body": { "mode": "raw", "raw": "{ \"refresh\": \"{{refresh_token}}\" }" }
+          }
+        },
+        { "name": "Me", "request": { "method": "GET", "url": "{{base_url}}/me" } },
+        { "name": "Hospitals", "request": { "method": "GET", "url": "{{base_url}}/hospitals" } }
+      ]
+    },
+    {
+      "name": "Public portal (no auth)",
+      "item": [
+        { "name": "Stats",
+          "request": { "auth": { "type": "noauth" }, "method": "GET", "url": "{{base_url}}/portal/stats" } },
+        { "name": "FAQ (all)",
+          "request": { "auth": { "type": "noauth" }, "method": "GET", "url": "{{base_url}}/portal/faq" } },
+        { "name": "FAQ — religious",
+          "request": { "auth": { "type": "noauth" }, "method": "GET",
+            "url": { "raw": "{{base_url}}/portal/faq?category=religious",
+              "host": ["{{base_url}}"], "path": ["portal","faq"],
+              "query": [{ "key": "category", "value": "religious" }] } } },
+        { "name": "Register donor (public)",
+          "request": {
+            "auth": { "type": "noauth" }, "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/portal/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"national_id\": \"9911223344\",\n  \"full_name\": \"Lina Khoury\",\n  \"email\": \"lina@example.jo\",\n  \"dob\": \"1992-08-19\",\n  \"organs_pledged\": [\"heart\",\"liver\",\"kidney\",\"cornea\"],\n  \"family_email\": \"family.khoury@example.jo\",\n  \"family_notified\": true,\n  \"consent\": true\n}"
+            }
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript",
+            "exec": ["const j = pm.response.json(); if (j.qr_token) pm.collectionVariables.set('qr_token', j.qr_token);"] } }]
+        },
+        { "name": "Donor card by QR token",
+          "request": { "auth": { "type": "noauth" }, "method": "GET",
+            "url": "{{base_url}}/portal/card/{{qr_token}}" } }
+      ]
+    },
+    {
+      "name": "Patients",
+      "item": [
+        { "name": "List patients", "request": { "method": "GET", "url": "{{base_url}}/patients/" } },
+        {
+          "name": "Create patient",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/patients/",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"national_id\": \"9988776655\",\n  \"full_name_en\": \"Ahmad Hijazi\",\n  \"full_name_ar\": \"أحمد حجازي\",\n  \"dob\": \"1980-04-12\",\n  \"blood_type\": \"O+\",\n  \"sex\": \"M\",\n  \"governorate\": \"Amman\"\n}"
+            }
+          }
+        },
+        { "name": "Retrieve patient", "request": { "method": "GET", "url": "{{base_url}}/patients/{{patient_id}}/" } },
+        {
+          "name": "Update patient (PATCH)",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/patients/{{patient_id}}/",
+            "body": { "mode": "raw", "raw": "{ \"governorate\": \"Irbid\" }" }
+          }
+        },
+        { "name": "Delete patient", "request": { "method": "DELETE", "url": "{{base_url}}/patients/{{patient_id}}/" } }
+      ]
+    },
+    {
+      "name": "Records (OCR & viability)",
+      "item": [
+        { "name": "List documents", "request": { "method": "GET", "url": "{{base_url}}/records/documents/" } },
+        {
+          "name": "Upload document (multipart)",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/records/documents/",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "patient", "value": "{{patient_id}}", "type": "text" },
+                { "key": "kind",    "value": "lab_report",   "type": "text" },
+                { "key": "file",    "type": "file", "src": [] }
+              ]
+            }
+          }
+        },
+        { "name": "Retrieve document", "request": { "method": "GET", "url": "{{base_url}}/records/documents/{{document_id}}/" } },
+        {
+          "name": "Generate viability",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/records/viability/generate",
+            "body": { "mode": "raw", "raw": "{ \"patient_id\": {{patient_id}}, \"document_id\": {{document_id}} }" }
+          }
+        },
+        { "name": "Patient viability history",
+          "request": { "method": "GET", "url": "{{base_url}}/records/viability/{{patient_id}}" } }
+      ]
+    },
+    {
+      "name": "Coordination",
+      "item": [
+        { "name": "Waiting list", "request": { "method": "GET", "url": "{{base_url}}/coordination/waiting-list" } },
+        { "name": "Waiting list (heart only)",
+          "request": { "method": "GET",
+            "url": { "raw": "{{base_url}}/coordination/waiting-list?organ=heart",
+              "host": ["{{base_url}}"], "path": ["coordination","waiting-list"],
+              "query": [{ "key": "organ", "value": "heart" }] } } },
+        { "name": "List donors", "request": { "method": "GET", "url": "{{base_url}}/coordination/donors/" } },
+        {
+          "name": "Register clinical donor",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/coordination/donors/",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"kind\": \"deceased\",\n  \"patient_id\": {{patient_id}},\n  \"organs_pledged\": [\"heart\",\"liver\",\"kidney\"],\n  \"notes\": \"Brain death confirmed by two consultants. Family informed.\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Generate family consent text",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/coordination/family-consent/generate",
+            "body": { "mode": "raw", "raw": "{ \"donor_id\": {{donor_id}} }" }
+          }
+        },
+        { "name": "List matches", "request": { "method": "GET", "url": "{{base_url}}/coordination/matches/" } },
+        { "name": "Approve match (MoH)",
+          "request": { "method": "POST", "url": "{{base_url}}/coordination/matches/{{match_id}}/approve/" } },
+        { "name": "Connect match (MoH)",
+          "request": { "method": "POST", "url": "{{base_url}}/coordination/matches/{{match_id}}/connect/" } },
+        { "name": "Match readiness",
+          "request": { "method": "GET", "url": "{{base_url}}/coordination/readiness/{{match_id}}" } }
+      ]
+    },
+    {
+      "name": "Surveillance",
+      "item": [
+        { "name": "Hospital snapshots", "request": { "method": "GET", "url": "{{base_url}}/surveillance/hospitals" } },
+        { "name": "Outbreaks",          "request": { "method": "GET", "url": "{{base_url}}/surveillance/outbreaks" } },
+        { "name": "Outbreaks (active)",
+          "request": { "method": "GET",
+            "url": { "raw": "{{base_url}}/surveillance/outbreaks?active=true",
+              "host": ["{{base_url}}"], "path": ["surveillance","outbreaks"],
+              "query": [{ "key": "active", "value": "true" }] } } },
+        { "name": "Governorates (GeoJSON)", "request": { "method": "GET", "url": "{{base_url}}/surveillance/governorates" } },
+        { "name": "Organ utilisation",       "request": { "method": "GET", "url": "{{base_url}}/surveillance/utilization" } },
+        { "name": "Waiting-list mortality",  "request": { "method": "GET", "url": "{{base_url}}/surveillance/mortality" } }
+      ]
+    },
+    {
+      "name": "Intelligence",
+      "item": [
+        {
+          "name": "Donor organ suitability",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/intelligence/suitability",
+            "body": { "mode": "raw", "raw": "{ \"donor_id\": {{donor_id}}, \"organ\": \"heart\" }" }
+          }
+        },
+        {
+          "name": "Recipient risk prediction",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/intelligence/recipient-risk",
+            "body": { "mode": "raw", "raw": "{ \"recipient_patient_id\": {{patient_id}} }" }
+          }
+        },
+        {
+          "name": "Drug interaction check",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/intelligence/drug-interaction",
+            "body": { "mode": "raw", "raw": "{ \"recipient_patient_id\": {{patient_id}}, \"candidate_drug\": \"Clarithromycin\" }" }
+          }
+        }
+      ]
+    }
+  ]
+}

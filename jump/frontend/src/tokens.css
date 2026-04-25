@@ -1,0 +1,32 @@
+:root {
+  /* Brand */
+  --color-primary:      oklch(0.74 0.15 158);   /* Jordanian green */
+  --color-primary-fg:   oklch(0.16 0.02 250);
+  --color-accent:       oklch(0.78 0.16 75);    /* warm sand accent */
+
+  /* State */
+  --color-success:      oklch(0.78 0.18 150);
+  --color-warning:      oklch(0.83 0.16 85);
+  --color-danger:       oklch(0.66 0.22 28);
+  --color-critical:     oklch(0.62 0.27 25);
+}
+
+/* DARK THEME (default) */
+html.dark {
+  --color-bg:           oklch(0.16 0.012 252);
+  --color-surface:      oklch(0.21 0.014 252);
+  --color-elevated:     oklch(0.25 0.015 252);
+  --color-border:       oklch(0.32 0.012 252);
+  --color-text:         oklch(0.96 0.005 252);
+  --color-text-muted:   oklch(0.72 0.012 252);
+}
+
+/* LIGHT THEME */
+html.light {
+  --color-bg:           oklch(0.985 0.005 252);
+  --color-surface:      oklch(1 0 0);
+  --color-elevated:     oklch(0.97 0.005 252);
+  --color-border:       oklch(0.90 0.008 252);
+  --color-text:         oklch(0.18 0.014 252);
+  --color-text-muted:   oklch(0.46 0.014 252);
+}

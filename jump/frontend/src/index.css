@@ -1,0 +1,81 @@
+@import "./tokens.css";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  height: 100%;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+}
+
+html[lang="ar"] body, html[lang="ar"] .ar {
+  font-family: "Noto Sans Arabic", "Plus Jakarta Sans", sans-serif;
+}
+
+/* Headings use display font */
+h1, h2, h3, h4, .display {
+  font-family: "Outfit", "Plus Jakarta Sans", sans-serif;
+  letter-spacing: -0.01em;
+}
+
+/* Numerical/monotype */
+.mono, code, kbd, pre {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+}
+
+/* Scrollbar (dark) */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--color-border); border-radius: 6px; }
+::-webkit-scrollbar-thumb:hover { background: var(--color-elevated); }
+
+/* Form inputs styling baseline */
+input[type="text"], input[type="email"], input[type="password"],
+input[type="date"], input[type="number"], input[type="tel"], select, textarea {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  color: var(--color-text);
+  border-radius: 0.625rem;
+  padding: 0.625rem 0.875rem;
+  width: 100%;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+input:focus, select:focus, textarea:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--color-primary) 24%, transparent);
+}
+
+label {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  display: block;
+  margin-bottom: 0.35rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.glass {
+  background: color-mix(in oklch, var(--color-surface) 80%, transparent);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--color-border);
+}
+
+/* Map tiles slightly desaturated in dark */
+html.dark .leaflet-tile {
+  filter: brightness(0.7) contrast(1.05) saturate(0.85);
+}
+
+.leaflet-container {
+  background: var(--color-bg);
+}
