@@ -1,8 +1,9 @@
 from django.db.models import Sum
 from rest_framework import generics
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
 
 from .models import DonorRegistration, PortalFAQ
 from .serializers import DonorRegistrationSerializer, DonorCardSerializer, PortalFAQSerializer
@@ -11,8 +12,13 @@ from apps.surveillance.models import WaitingListMortality
 from apps.common.audit import record
 
 
+class _PortalRegisterThrottle(AnonRateThrottle):
+    scope = "portal_register"
+
+
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([_PortalRegisterThrottle])
 def register(request):
     serializer = DonorRegistrationSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)

@@ -7,13 +7,21 @@ from urllib.parse import urlparse
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-DEBUG = os.environ.get("DJANGO_DEBUG", "true").lower() == "true"
+DEBUG = os.environ.get("DJANGO_DEBUG", "false").lower() == "true"
 
 _DEV_SECRET = "dev-only-not-for-production-jump-jordanian-unified-medical-platform"
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or (_DEV_SECRET if DEBUG else None)
 if not SECRET_KEY:
     raise RuntimeError(
         "DJANGO_SECRET_KEY env var is required when DJANGO_DEBUG is false. "
+        "Set it before running in production."
+    )
+
+_DEV_JWT_SECRET = "dev-only-jwt-signing-key-jump-jordanian-unified-medical-platform"
+_JWT_SIGNING_KEY = os.environ.get("DJANGO_JWT_SIGNING_KEY") or (_DEV_JWT_SECRET if DEBUG else None)
+if not _JWT_SIGNING_KEY:
+    raise RuntimeError(
+        "DJANGO_JWT_SIGNING_KEY env var is required when DJANGO_DEBUG is false. "
         "Set it before running in production."
     )
 
@@ -136,12 +144,24 @@ REST_FRAMEWORK = {
         "rest_framework.parsers.MultiPartParser",
         "rest_framework.parsers.FormParser",
     ),
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": "60/minute",
+        "user": "300/minute",
+        "login": "5/minute",
+        "token_refresh": "10/minute",
+        "portal_register": "5/minute",
+    },
 }
 
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(hours=12),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
     "AUTH_HEADER_TYPES": ("Bearer",),
+    "SIGNING_KEY": _JWT_SIGNING_KEY,
 }
 
 # In dev the React app talks to Django through Vite's same-origin /api proxy,
