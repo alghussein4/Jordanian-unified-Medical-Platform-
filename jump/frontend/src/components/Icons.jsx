@@ -188,4 +188,10 @@ export const Icon = {
       <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
     </svg>
   ),
+  Info: (p) => (
+    <svg {...baseProps} {...p}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 8.5v.01M11 12h1v5h1" />
+    </svg>
+  ),
 };
