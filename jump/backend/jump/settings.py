@@ -25,14 +25,14 @@ if not _JWT_SIGNING_KEY:
         "Set it before running in production."
     )
 
-# Hosts: open in dev (Replit preview rewrites the Host header), explicit in prod.
+# Hosts: open in dev (some hosting platforms rewrite the Host header), explicit in prod.
 _default_hosts = "*" if DEBUG else "localhost,127.0.0.1"
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", _default_hosts).split(",") if h.strip()]
 
 CSRF_TRUSTED_ORIGINS = [
     o.strip() for o in os.environ.get(
         "DJANGO_CSRF_TRUSTED_ORIGINS",
-        "https://*.replit.dev,https://*.replit.app,http://localhost:5000,http://localhost:8000,http://localhost",
+        "http://localhost:5000,http://localhost:8000,http://localhost",
     ).split(",") if o.strip()
 ]
 

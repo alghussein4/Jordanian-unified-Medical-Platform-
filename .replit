@@ -55,13 +55,13 @@ outputType = "console"
 name = "Django API"
 author = "agent"
 
-[[workflows.workflow.tasks]]
-task = "shell.exec"
-args = "cd jump/backend && python manage.py runserver 0.0.0.0:8000"
-waitForPort = 8000
-
 [workflows.workflow.metadata]
 outputType = "console"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "cd jump/backend && DJANGO_DEBUG=true python manage.py runserver 0.0.0.0:8000"
+waitForPort = 8000
 
 [[workflows.workflow]]
 name = "Vite"

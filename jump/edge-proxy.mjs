@@ -2,9 +2,11 @@ import http from "node:http";
 import net from "node:net";
 import { URL } from "node:url";
 
-// Forwards every request from port 8081 (which Replit maps to external port 80)
-// to Vite on localhost:5000. Vite, in turn, proxies /api/v1/* to Django on :8000.
-// This makes the React app the main webview of the project.
+// Edge proxy: forwards every request from port 8081 to the Vite dev server on
+// localhost:5000. Vite, in turn, proxies /api/v1/* to Django on :8000. Useful
+// when the host platform exposes traffic on port 80/8081 but the frontend dev
+// server is bound to a different internal port. WebSocket upgrades (Vite HMR)
+// are tunnelled transparently below.
 
 const TARGET_HOST = "127.0.0.1";
 const TARGET_PORT = 5000;

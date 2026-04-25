@@ -12,30 +12,43 @@ A national organ-transplant coordination platform for the Hashemite Kingdom of J
 |---|---|---|
 | Public portal & app UI | React 18 (plain JS) + Vite + Tailwind | OKLCH design tokens, EN/AR i18n, dark/light theme |
 | API | Django 5 + Django REST Framework + simple-jwt | Role-based auth (DOCTOR, LAB_TECH, MOH) |
-| Database | Postgres 15 (Replit-managed) | All 8 Django apps migrated |
+| Database | Postgres 15 | All 8 Django apps migrated |
 | Cache + queues | Redis 7 + Celery 5 (worker + beat) | Cold-ischemia ticker fires every minute |
 | Maps | Leaflet + react-leaflet | Jordan governorates, hospital readiness, outbreaks |
 | Charts | Recharts | Utilisation & mortality dashboards |
-| Edge | Tiny Node proxy | Routes the main preview pane (port 80) to Vite |
+| Edge | Tiny Node proxy | Optional bridge for hosts that expose traffic on a different port than the dev server |
 
 ---
 
-## Run it on Replit
+## Running the stack
 
-The project ships with six Replit workflows that run together when you press **Run**:
+JUMP is composed of six processes that run side by side. Start each in its own terminal (or wire them up to your preferred process supervisor — `foreman`, `overmind`, `supervisord`, `systemd`, `tmux`, `docker compose`, etc.).
 
-| Workflow | Port | Purpose |
+| Service | Port | Command |
 |---|---|---|
-| Redis | 6379 | broker + cache |
-| Django API | 8000 | REST API at `/api/v1/*` |
-| Celery Worker | – | processes cold-ischemia ticks, OCR jobs |
-| Celery Beat | – | schedules `tick_cold_ischemia` every 60s |
-| Vite | 5000 | React dev server with HMR |
-| Edge Proxy | 8081 | bridges the main preview pane to Vite |
+| Redis | 6379 | `redis-server --port 6379 --save "" --appendonly no --bind 127.0.0.1 --protected-mode no` |
+| Django API | 8000 | `cd jump/backend && DJANGO_DEBUG=true python manage.py runserver 0.0.0.0:8000` |
+| Celery worker | – | `cd jump/backend && celery -A jump worker -l info` |
+| Celery beat | – | `cd jump/backend && celery -A jump beat -l info` |
+| Vite (frontend) | 5000 | `cd jump/frontend && npm run dev` |
+| Edge proxy *(optional)* | 8081 | `node jump/edge-proxy.mjs` |
 
-Open the preview pane after the Run button finishes — the React app is the main webview. Internally, the React app talks to Django through Vite's `/api → http://127.0.0.1:8000` proxy.
+The React app is the main entry point — open `http://localhost:5000` once Vite is up. It talks to Django through Vite's `/api → http://127.0.0.1:8000` proxy, so there is no CORS surprise in development.
 
-### One-time bootstrap (already done in this repo)
+### Environment variables
+
+| Variable | Required when | Purpose |
+|---|---|---|
+| `DATABASE_URL` | always | Postgres connection string (`postgres://user:pass@host:5432/dbname`). Falls back to `PG*` vars if unset. |
+| `REDIS_URL` | always | Defaults to `redis://127.0.0.1:6379/0`. Used as Celery broker + result backend. |
+| `DJANGO_DEBUG` | dev | Set to `true` in development. **Defaults to `false`** so production deploys are secure-by-default. |
+| `DJANGO_SECRET_KEY` | prod | Required when `DJANGO_DEBUG=false`. Used by Django for general cryptographic signing. |
+| `DJANGO_JWT_SIGNING_KEY` | prod | Required when `DJANGO_DEBUG=false`. Used to sign and verify JWTs (separate from `SECRET_KEY` so you can rotate them independently). |
+| `DJANGO_ALLOWED_HOSTS` | prod | Comma-separated list of hostnames that may serve the API. |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | prod | Comma-separated list of origins allowed to submit cookie-bearing forms. |
+| `DJANGO_CORS_ALLOWED_ORIGINS` | prod | Comma-separated list of origins allowed to call the API cross-site. Locks CORS down automatically when set. |
+
+### One-time bootstrap
 
 ```bash
 # Install Python deps
@@ -44,7 +57,7 @@ pip install -r jump/backend/requirements.txt
 # Install Node deps
 cd jump/frontend && npm install
 
-# Migrate + seed (the DATABASE_URL env var is provided by Replit)
+# Migrate + seed
 cd jump/backend
 python manage.py migrate
 python manage.py seed
@@ -69,7 +82,7 @@ Every account uses the password `JumpDemo!2026`.
 |---|---|
 | `/` or `/portal` | Public donor portal (hero, live impact stats, feature cards) |
 | `/register` | 4-step donor registration wizard (identity → organs → family → sign) |
-| `/card/:token` | Donor card with QR code (use `/card/demo` for a sample) |
+| `/card/:token` | Donor card with QR code |
 | `/faq` | Religious / medical / legal / process FAQs (EN + AR) |
 
 ### Auth
@@ -116,12 +129,13 @@ Every account uses the password `JumpDemo!2026`.
 |---|---|---|
 | GET  | `/portal/stats` | live waiting / deaths / donors counters |
 | GET  | `/portal/faq` (`?category=`) | FAQs filtered by category |
-| POST | `/portal/register` | public donor registration → returns QR token |
-| GET  | `/portal/card/:qr_token` | retrieve a donor card payload |
+| POST | `/portal/register` | public donor registration → emails a single-use verification token |
+| POST | `/portal/verify` | email-verification step (creates a pending Donor for staff approval) |
+| GET  | `/portal/card/:qr_token` | retrieve a published donor card payload |
 
 | Patients || |
 |---|---|---|
-| GET / POST / PATCH / DELETE | `/patients/[:id]/` | CRUD |
+| GET / POST / PATCH / DELETE | `/patients/[:id]/` | CRUD (scoped to caller's hospital; MOH sees all) |
 
 | Records || |
 |---|---|---|
@@ -131,15 +145,15 @@ Every account uses the password `JumpDemo!2026`.
 
 | Coordination || |
 |---|---|---|
-| GET  | `/coordination/waiting-list` (`?organ=`) | recipients on the list |
-| GET / POST | `/coordination/donors/` | clinical donor roster |
+| GET  | `/coordination/waiting-list` (`?organ=`) | recipients on the list (hospital-scoped) |
+| GET / POST | `/coordination/donors/` | clinical donor roster (hospital-scoped) |
 | POST | `/coordination/family-consent/generate` | generate consent text |
-| GET  | `/coordination/matches/` | proposed/active/historical matches |
+| GET  | `/coordination/matches/` | proposed/active/historical matches (hospital-scoped) |
 | POST | `/coordination/matches/:id/approve/` | **MoH only** — approve a match |
 | POST | `/coordination/matches/:id/connect/` | **MoH only** — connect parties |
 | GET  | `/coordination/readiness/:match_id` | readiness chips |
 
-| Surveillance || |
+| Surveillance (**MoH only**) || |
 |---|---|---|
 | GET  | `/surveillance/hospitals` | hospital snapshots (ICU beds, blood, team) |
 | GET  | `/surveillance/outbreaks` (`?active=true`) | infectious outbreaks with transplant relevance |
@@ -154,6 +168,18 @@ Every account uses the password `JumpDemo!2026`.
 | POST | `/intelligence/drug-interaction` | `{ recipient_patient_id, candidate_drug }` |
 
 A complete Postman collection lives at [`postman/JUMP.postman_collection.json`](postman/JUMP.postman_collection.json) — import it, hit **Auth → Login**, and every other endpoint is wired up automatically.
+
+---
+
+## Security posture
+
+- **JWT** access tokens with a separate signing key (`DJANGO_JWT_SIGNING_KEY`) so it can be rotated independently of Django's `SECRET_KEY`.
+- **Role enforcement** end-to-end: surveillance endpoints are MOH-only, coordination/donors/patients/records are scoped to the caller's hospital, and the frontend bounces unauthorized users from privileged routes.
+- **Throttled public endpoints**: login, token refresh, and donor registration are rate-limited to defeat credential stuffing and bulk submission.
+- **Three-stage donor registration** (submit → email-verify → staff-approve) so a spoofed registration form can never produce an official donor card on its own.
+- **Minimised public donor card**: the lookup endpoint exposes only the donor's name, organs pledged, signed timestamp, QR token, and a masked national ID — no email, DOB, or family contact ever leaves the API on the public path.
+- **Audit log** records the actor, action, target, and a redacted before/after for every mutating action.
+- **Production-safe defaults**: `DEBUG=false`, explicit allow-listed hosts and CORS origins, no fallback secrets — startup fails loudly if any required env var is missing.
 
 ---
 
@@ -183,20 +209,20 @@ jump/
 │   ├── jump/                settings, urls, celery, asgi/wsgi
 │   └── apps/
 │       ├── accounts         users, JWT, /auth, /me, /hospitals, seed cmd
-│       ├── common           shared mixins + OKLCH-aware helpers
-│       ├── patients         /patients
+│       ├── common           shared mixins, OKLCH-aware helpers, audit log
+│       ├── patients         /patients (hospital-scoped)
 │       ├── records          /records/documents, /records/viability
 │       ├── coordination     /coordination/*, donors, matches, tick task
-│       ├── surveillance     /surveillance/*
+│       ├── surveillance     /surveillance/* (MOH only)
 │       ├── intelligence     /intelligence/* (canned)
-│       └── portal           /portal/* (no auth)
+│       └── portal           /portal/* (no auth, three-stage registration)
 ├── frontend/                React + Vite app
 │   ├── src/
 │   │   ├── tokens.css       OKLCH palette
 │   │   ├── index.css        Tailwind + global styles
 │   │   ├── lib/             api, auth, i18n (en + ar), theme, countdown
 │   │   ├── components/      Icons, UI, Sidebar, Topbar, JordanMap
-│   │   ├── layouts/         Public, Auth, App
+│   │   ├── layouts/         Public, Auth, App (with role guard)
 │   │   └── pages/
 │   │       ├── public/      Portal, Register, Card, Faq
 │   │       ├── auth/        Login
@@ -207,7 +233,7 @@ jump/
 │   ├── tailwind.config.js
 │   ├── vite.config.js
 │   └── package.json
-├── edge-proxy.mjs           routes :8081 → Vite :5000 for the preview pane
+├── edge-proxy.mjs           optional :8081 → Vite :5000 bridge
 ├── postman/JUMP.postman_collection.json
 └── README.md                this file
 ```
@@ -230,13 +256,13 @@ The cold-ischemia ticker (`apps.coordination.tasks.tick_cold_ischemia`, schedule
 
 ---
 
-## Brief deviations (forced by the Replit environment)
+## Brief deviations
 
-The brief asked for `docker compose up` and SQLite-or-Postgres. On Replit:
+The brief asked for `docker compose up` and SQLite-or-Postgres. This implementation:
 
-1. **No Docker / docker-compose.** Each service is its own Replit workflow instead. Press **Run** and all six start in parallel.
-2. **Postgres = Replit-managed Postgres** (still Postgres 15 — satisfies the spirit of the brief, no SQLite fallback used).
-3. **The project lives at `jump/`** at the workspace root, intentionally outside the Replit pnpm/artifact system, because JUMP is one product, not a pnpm monorepo of artifacts.
-4. **Edge proxy.** Replit's preview pane defaults to localhost:80 → 8081. A 50-line Node script bridges 8081 → Vite (5000) so the React app is the main webview. WebSockets (Vite HMR) are upgraded transparently.
+1. **No Docker / docker-compose.** Each service runs as its own process — wire them up to whatever supervisor you prefer (see "Running the stack" above).
+2. **Postgres only.** No SQLite fallback. Provide a `DATABASE_URL`.
+3. **The project lives at `jump/`** in a single repo, not split across multiple packages.
+4. **Optional edge proxy.** `edge-proxy.mjs` exists for hosts that expose external traffic on a port different from Vite's dev port. If your host serves Vite directly, you can ignore it.
 
 Everything else — the tokens, the i18n direction rule, the screen list, the seeded numbers, the role permissions, the cold-ischemia ticker, the Postman collection — matches the brief exactly.
