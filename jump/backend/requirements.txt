@@ -6,5 +6,5 @@ psycopg2-binary==2.9.10
 celery==5.4.0
 redis==5.2.1
 qrcode==8.0
-Pillow==11.3.0
+Pillow==12.2.0
 python-dotenv==1.2.2
