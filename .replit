@@ -79,23 +79,23 @@ outputType = "webview"
 name = "Celery Worker"
 author = "agent"
 
-[[workflows.workflow.tasks]]
-task = "shell.exec"
-args = "cd jump/backend && celery -A jump worker -l info"
-
 [workflows.workflow.metadata]
 outputType = "console"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "cd jump/backend && DJANGO_DEBUG=true celery -A jump worker -l info"
 
 [[workflows.workflow]]
 name = "Celery Beat"
 author = "agent"
 
-[[workflows.workflow.tasks]]
-task = "shell.exec"
-args = "cd jump/backend && celery -A jump beat -l info"
-
 [workflows.workflow.metadata]
 outputType = "console"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "cd jump/backend && DJANGO_DEBUG=true celery -A jump beat -l info"
 
 [[workflows.workflow]]
 name = "Edge Proxy"

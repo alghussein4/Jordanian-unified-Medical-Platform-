@@ -39,8 +39,7 @@ CONSENT_TEMPLATE_AR = """\
 نتقدم إليكم بأعمق مشاعر التعازي. وفقاً للتقييم الطبي، فإن قريبكم في حالة وفاة دماغية لا رجعة فيها. نطلب منكم النظر في تكريم إرثه عبر التبرع بالأعضاء، وهو فعل خير قد ينقذ حياة حتى ثمانية أشخاص.
 
 التوجيه الديني:
-• فتوى دار الإفتاء الأردنية (سنّة): التبرع بالأعضاء جائز شرعاً ويُعدّ صدقة جارية.
-• مرجعية السيد السيستاني (شيعة): التبرع جائز إذا تحقق إنقاذ حياة المسلم أو غيره.
+• فتوى دار الإفتاء الأردنية: التبرع بالأعضاء جائز شرعاً ويُعدّ صدقة جارية.
 
 الوعد بالكرامة:
 • تتم جميع الإجراءات بأقصى درجات الاحترام والخصوصية.
@@ -56,8 +55,7 @@ To the family of the donor,
 Please accept our deepest condolences. Based on a thorough medical assessment, your relative is in a state of irreversible brain death. We ask you to consider honouring their legacy through organ donation — an act of charity that may save up to eight lives.
 
 Religious guidance:
-• Jordanian Iftaa Department (Sunni) fatwa: organ donation is permissible and considered an ongoing charity (sadaqa jariya).
-• Sayyid al-Sistani (Shia) ruling: organ donation is permissible when it saves a life.
+• Jordanian Iftaa Department fatwa: organ donation is permissible and considered an ongoing charity (sadaqa jariya).
 
 Dignity assurance:
 • All procedures are conducted with the utmost respect and privacy.
@@ -68,9 +66,8 @@ A dedicated MoH coordinator is available around the clock to accompany you.
 """
 
 FATWA_REFS = [
-    {"authority": "Jordanian Iftaa Department", "school": "Sunni", "ruling": "permitted"},
-    {"authority": "Sayyid al-Sistani", "school": "Shia", "ruling": "permitted"},
-    {"authority": "Al-Azhar Sharia Council", "school": "Sunni", "ruling": "permitted"},
+    {"authority": "Jordanian Iftaa Department", "ruling": "permitted"},
+    {"authority": "Al-Azhar Sharia Council", "ruling": "permitted"},
 ]
 
 

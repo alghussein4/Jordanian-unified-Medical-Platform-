@@ -17,8 +17,17 @@ body {
   font-family: "Plus Jakarta Sans", system-ui, sans-serif;
 }
 
+/* Arabic typography — IBM Plex Sans Arabic for body
+   (used by IBM, Saudi & UAE government portals; clean, modern, official),
+   Noto Naskh Arabic for display headings (more traditional, ceremonial). */
 html[lang="ar"] body, html[lang="ar"] .ar {
-  font-family: "Noto Sans Arabic", "Plus Jakarta Sans", sans-serif;
+  font-family: "IBM Plex Sans Arabic", "Plus Jakarta Sans", "Segoe UI", sans-serif;
+  font-feature-settings: "kern", "liga", "calt";
+}
+html[lang="ar"] h1, html[lang="ar"] h2, html[lang="ar"] h3,
+html[lang="ar"] h4, html[lang="ar"] .display {
+  font-family: "Noto Naskh Arabic", "IBM Plex Sans Arabic", "Outfit", sans-serif;
+  letter-spacing: 0;
 }
 
 /* Headings use display font */

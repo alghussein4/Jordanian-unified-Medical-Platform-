@@ -4,23 +4,23 @@ import { useAuth } from "../lib/auth";
 import { useT } from "../lib/i18n";
 
 const HOSPITAL_ITEMS = [
-  { to: "/app/dashboard",     icon: Icon.Dashboard,    key: "nav_dashboard" },
-  { to: "/app/patients",      icon: Icon.Users,        key: "nav_patients" },
-  { to: "/app/records",       icon: Icon.Doc,          key: "nav_records" },
-  { to: "/app/imaging",       icon: Icon.Image,        key: "nav_imaging" },
-  { to: "/app/intelligence",  icon: Icon.Brain,        key: "nav_intelligence" },
-  { to: "/app/donors",        icon: Icon.Donor,        key: "nav_donors" },
-  { to: "/app/labs",          icon: Icon.Beaker,       key: "nav_labs" },
+  { to: "/app/dashboard",     icon: Icon.Dashboard,    tkey: "nav_dashboard" },
+  { to: "/app/patients",      icon: Icon.Users,        tkey: "nav_patients" },
+  { to: "/app/records",       icon: Icon.Doc,          tkey: "nav_records" },
+  { to: "/app/imaging",       icon: Icon.Image,        tkey: "nav_imaging" },
+  { to: "/app/intelligence",  icon: Icon.Brain,        tkey: "nav_intelligence" },
+  { to: "/app/donors",        icon: Icon.Donor,        tkey: "nav_donors" },
+  { to: "/app/labs",          icon: Icon.Beaker,       tkey: "nav_labs" },
 ];
 
 const MOH_ITEMS = [
-  { to: "/app/coordination",  icon: Icon.Coord,        key: "nav_coordination" },
-  { to: "/app/surveillance",  icon: Icon.Map,          key: "nav_surveillance" },
-  { to: "/app/users",         icon: Icon.Users,        key: "nav_users" },
+  { to: "/app/coordination",  icon: Icon.Coord,        tkey: "nav_coordination" },
+  { to: "/app/surveillance",  icon: Icon.Map,          tkey: "nav_surveillance" },
+  { to: "/app/users",         icon: Icon.Users,        tkey: "nav_users" },
 ];
 
 const ALL_ITEMS = [
-  { to: "/app/settings",      icon: Icon.Settings,     key: "nav_settings" },
+  { to: "/app/settings",      icon: Icon.Settings,     tkey: "nav_settings" },
 ];
 
 export function Sidebar() {
@@ -44,22 +44,22 @@ export function Sidebar() {
 
       <nav className="px-3 flex-1 overflow-y-auto">
         {isStaff && (
-          <Section title={t("nav_dashboard")}>
-            {HOSPITAL_ITEMS.map(({ to, label, icon }) => (
-              <SideLink key={to} to={to} label={label} icon={icon} t={t} />
+          <Section title={t("nav_hospital")}>
+            {HOSPITAL_ITEMS.map(({ to, tkey, icon }) => (
+              <SideLink key={to} to={to} tkey={tkey} icon={icon} t={t} />
             ))}
           </Section>
         )}
         {isMoh && (
-          <Section title="Ministry">
-            {MOH_ITEMS.map(({ to, label, icon }) => (
-              <SideLink key={to} to={to} label={label} icon={icon} t={t} />
+          <Section title={t("nav_ministry")}>
+            {MOH_ITEMS.map(({ to, tkey, icon }) => (
+              <SideLink key={to} to={to} tkey={tkey} icon={icon} t={t} />
             ))}
           </Section>
         )}
         <Section title="">
-          {ALL_ITEMS.map(({ to, label, icon }) => (
-            <SideLink key={to} to={to} label={label} icon={icon} t={t} />
+          {ALL_ITEMS.map(({ to, tkey, icon }) => (
+            <SideLink key={to} to={to} tkey={tkey} icon={icon} t={t} />
           ))}
         </Section>
       </nav>
@@ -95,7 +95,7 @@ function Section({ title, children }) {
   );
 }
 
-function SideLink({ to, icon: IconCmp, key: tkey, t }) {
+function SideLink({ to, icon: IconCmp, tkey, t }) {
   return (
     <li>
       <NavLink

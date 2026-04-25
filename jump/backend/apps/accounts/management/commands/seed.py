@@ -280,8 +280,8 @@ class Command(BaseCommand):
             donor=d1,
             package_text="Family Conversation Support Package — see template renderer.",
             fatwa_refs=[
-                {"authority":"Jordanian Iftaa Department","school":"Sunni","ruling":"permitted"},
-                {"authority":"Sayyid al-Sistani","school":"Shia","ruling":"permitted"},
+                {"authority": "Jordanian Iftaa Department", "ruling": "permitted",
+                 "note": "Organ donation ruled permissible as sadaqa jariya when it preserves life."},
             ],
         )
 
@@ -350,8 +350,8 @@ class Command(BaseCommand):
             ("religious",
              "Is organ donation permitted in Islam?",
              "هل التبرع بالأعضاء جائز في الإسلام؟",
-             "Both the Jordanian Iftaa Department (Sunni) and Sayyid al-Sistani (Shia) have ruled organ donation permissible as a form of charity (sadaqa jariya) when it saves a life.",
-             "أصدرت دار الإفتاء الأردنية ومرجعية السيد السيستاني فتاوى تبيح التبرع بالأعضاء كصدقة جارية لإنقاذ الأرواح."),
+             "Yes. The Jordanian Iftaa Department has ruled that organ donation is permissible as a form of charity (sadaqa jariya) when it preserves a human life — provided the donor's dignity is protected and consent is given.",
+             "نعم. أصدرت دائرة الإفتاء العام الأردنية فتوى تبيح التبرع بالأعضاء باعتباره صدقة جارية إذا كان الغرض منه إنقاذ حياة إنسان، مع الحفاظ على كرامة المتبرع وأخذ موافقته."),
             ("religious",
              "Will I be buried whole?",
              "هل سيُدفن جسدي كاملاً؟",
