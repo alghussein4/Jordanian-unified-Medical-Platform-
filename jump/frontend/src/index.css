@@ -47,10 +47,13 @@ h1, h2, h3, h4, .display {
 ::-webkit-scrollbar-thumb { background: var(--color-border); border-radius: 6px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--color-elevated); }
 
-/* Form inputs styling baseline */
+/* Form inputs styling baseline.
+   Use the page background colour (rather than the card surface) so inputs
+   sit visually "inset" inside cards in dark mode and don't appear as
+   bright rectangles against the rest of the UI. */
 input[type="text"], input[type="email"], input[type="password"],
 input[type="date"], input[type="number"], input[type="tel"], select, textarea {
-  background: var(--color-surface);
+  background: var(--color-bg);
   border: 1px solid var(--color-border);
   color: var(--color-text);
   border-radius: 0.625rem;
@@ -63,6 +66,28 @@ input:focus, select:focus, textarea:focus {
   outline: none;
   border-color: var(--color-primary);
   box-shadow: 0 0 0 3px color-mix(in oklch, var(--color-primary) 24%, transparent);
+}
+
+/* Native date-picker indicator: keep it visible against the new dark
+   input background by inverting it in dark mode. */
+.dark input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.85);
+  opacity: 0.7;
+  cursor: pointer;
+}
+.dark input[type="date"]::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+}
+
+/* Browser autofill in Chrome paints its own background; pin it to our
+   token so an autofilled field doesn't suddenly become a yellow box. */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--color-text);
+  -webkit-box-shadow: 0 0 0 1000px var(--color-bg) inset;
+  caret-color: var(--color-text);
+  transition: background-color 5000s ease-in-out 0s;
 }
 
 label {

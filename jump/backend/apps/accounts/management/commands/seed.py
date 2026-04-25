@@ -53,9 +53,27 @@ DEMO_USERS = [
 
 DEMO_PASSWORD = "JumpDemo!2026"
 
-PATIENT_FIRST = ["Yousef","Layla","Omar","Hala","Khaled","Nour","Aya","Mohammad","Salma","Faris","Sara","Tariq","Lina","Khalil","Nadia","Bashar","Maya","Walid","Rana","Hassan","Mariam","Dana","Karim","Lara","Issa"]
-PATIENT_LAST  = ["Al-Khatib","Mansour","Saleh","Tarawneh","Haddad","Nasser","Khoury","Odeh","Awad","Al-Nasr","Sabbagh","Hijazi","Qasem","Sweis","Masarweh","Bishara","Al-Faisal","Habash","Tahboub","Atiyeh","Khoury","Younes","Sayegh","Daher","Hammad"]
-ARABIC_NAMES = ["يوسف الخطيب","ليلى منصور","عمر صالح","هلى طروانة","خالد حداد","نور ناصر","آية خوري","محمد عودة","سلمى عواد","فارس النصر","سارة الصباغ","طارق حجازي","لينا قاسم","خليل سويس","نادية مصاروة","بشار بشارة","مايا الفيصل","وليد حباش","رنا تهبوب","حسن عطية","مريم خوري","دانا يونس","كريم صايغ","لارا ضاهر","عيسى حماد"]
+PATIENT_FIRST = [
+    "Yousef","Layla","Omar","Hala","Khaled","Nour","Aya","Mohammad","Salma","Faris",
+    "Sara","Tariq","Lina","Khalil","Nadia","Bashar","Maya","Walid","Rana","Hassan",
+    "Mariam","Dana","Karim","Lara","Issa","Hadi","Reem","Samir","Yara","Anas",
+    "Lubna","Adel","Heba","Ziad","Noor","Marwan","Diana","Rami","Farah","Ibrahim",
+    "Razan","Jamal","Hanin","Saeed","Tala","Munir","Iman","Basel","Maha","Saif",
+]
+PATIENT_LAST = [
+    "Al-Khatib","Mansour","Saleh","Tarawneh","Haddad","Nasser","Khoury","Odeh","Awad","Al-Nasr",
+    "Sabbagh","Hijazi","Qasem","Sweis","Masarweh","Bishara","Al-Faisal","Habash","Tahboub","Atiyeh",
+    "Younes","Sayegh","Daher","Hammad","Al-Qudah","Ammari","Zaghloul","Barakat","Shami","Khasawneh",
+    "Abu-Ghosh","Nashashibi","Dabbas","Halaby","Touqan","Al-Majali","Rifai","Al-Hourani","Khaffaf","Al-Zoubi",
+    "Hamad","Al-Bakri","Sharif","Al-Saadi","Mahmoud","Al-Awwad","Khalifeh","Al-Bashir","Al-Tamimi","Hijazin",
+]
+ARABIC_NAMES = [
+    "يوسف الخطيب","ليلى منصور","عمر صالح","هلى طروانة","خالد حداد","نور ناصر","آية خوري","محمد عودة","سلمى عواد","فارس النصر",
+    "سارة الصباغ","طارق حجازي","لينا قاسم","خليل سويس","نادية مصاروة","بشار بشارة","مايا الفيصل","وليد حباش","رنا تهبوب","حسن عطية",
+    "مريم يونس","دانا صايغ","كريم ضاهر","لارا حماد","عيسى القضاة","هادي العماري","ريم زغلول","سمير بركات","يارا الشامي","أنس الخصاونة",
+    "لبنى أبو غوش","عادل النشاشيبي","هبة دباس","زياد حلبي","نور توقان","مروان المجالي","ديانا الرفاعي","رامي الحوراني","فرح الخفاف","إبراهيم الزعبي",
+    "رزان حمد","جمال البكري","حنين شريف","سعيد السعدي","تالا محمود","منير العواد","إيمان خليفة","باسل البشير","مها التميمي","سيف هجازين",
+]
 
 BLOOD_TYPES = ["O+","A+","B+","AB+","O-","A-","B-","AB-"]
 ORGANS = ["heart","liver","kidney","lungs","pancreas","cornea"]
@@ -139,9 +157,11 @@ class Command(BaseCommand):
 
         self.stdout.write("Creating patients...")
         patients = []
-        for i in range(25):
+        # 50 simulated patients spread across all governorates and blood types,
+        # with realistic name variety for demos.
+        for i in range(50):
             first = PATIENT_FIRST[i % len(PATIENT_FIRST)]
-            last = PATIENT_LAST[i % len(PATIENT_LAST)]
+            last = PATIENT_LAST[(i * 7) % len(PATIENT_LAST)]
             ar = ARABIC_NAMES[i % len(ARABIC_NAMES)]
             p = Patient.objects.create(
                 national_id=f"98700{1000+i:05d}",
