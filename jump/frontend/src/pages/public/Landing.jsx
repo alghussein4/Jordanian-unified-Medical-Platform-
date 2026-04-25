@@ -89,11 +89,6 @@ export default function Landing() {
     }
   }
 
-  function ssoSignIn() {
-    pickRole("MOH");
-    setPassword(DEMO_PASSWORD);
-  }
-
   const fmtNumber = useMemo(
     () => (n) => {
       if (n === null || n === undefined) return "—";
@@ -144,9 +139,7 @@ export default function Landing() {
           />
 
           <header className="relative flex items-center gap-3">
-            <span className="rounded-2xl p-2.5 bg-[color-mix(in_oklch,var(--color-primary)_28%,var(--color-surface))] text-[var(--color-primary)] border border-[color-mix(in_oklch,var(--color-primary)_38%,transparent)]">
-              <Icon.Heart width={28} height={28} />
-            </span>
+            <Icon.Brand size={48} />
             <div>
               <p className="display text-2xl font-bold leading-none">{t("brand")}</p>
               <p className="text-xs text-muted mt-1">{t("tagline")}</p>
@@ -300,23 +293,6 @@ export default function Landing() {
               >
                 <Icon.Check />
                 {loading ? t("loading") : t("landing_signin_btn")}
-              </button>
-
-              <div className="my-5 flex items-center gap-3 text-xs text-muted">
-                <span className="flex-1 border-t border-border" />
-                <span>{t("landing_or")}</span>
-                <span className="flex-1 border-t border-border" />
-              </div>
-
-              <button
-                type="button"
-                onClick={ssoSignIn}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 font-medium border border-border bg-elevated hover:border-[color-mix(in_oklch,var(--color-primary)_60%,var(--color-border))] transition"
-              >
-                <span className="rounded-md p-1 bg-[var(--color-primary)] text-[var(--color-primary-fg)]">
-                  <Icon.Heart width={14} height={14} />
-                </span>
-                {t("landing_moh_sso")}
               </button>
             </form>
           </div>
@@ -507,9 +483,7 @@ function DonorCardPreview({ name, organs, t, lang }) {
     >
       <div className="flex items-start justify-between">
         <div className="flex items-center gap-2">
-          <span className="rounded-xl p-2 bg-[var(--color-primary)] text-[var(--color-primary-fg)]">
-            <Icon.Heart />
-          </span>
+          <Icon.Brand size={32} />
           <div>
             <p className="display font-bold text-lg leading-none">JUMP</p>
             <p className="text-[0.65rem] uppercase tracking-widest text-muted mt-1">

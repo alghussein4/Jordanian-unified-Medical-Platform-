@@ -13,9 +13,7 @@ export function Topbar() {
     <header className="sticky top-0 z-30 border-b border-border bg-bg/70 backdrop-blur">
       <div className="flex items-center justify-between gap-4 px-5 py-3">
         <div className="md:hidden flex items-center gap-2">
-          <span className="rounded-lg p-1.5 bg-[color-mix(in_oklch,var(--color-primary)_22%,var(--color-surface))] text-[var(--color-primary)]">
-            <Icon.Heart />
-          </span>
+          <Icon.Brand size={28} />
           <span className="display font-bold">JUMP</span>
         </div>
         <div className="hidden md:flex items-center gap-3">

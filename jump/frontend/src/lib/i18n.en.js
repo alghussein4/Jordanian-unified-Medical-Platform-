@@ -47,8 +47,6 @@ export const en = {
   landing_remember_me: "Remember me",
   landing_forgot_password: "Forgot password?",
   landing_signin_btn: "Sign In Securely",
-  landing_or: "or",
-  landing_moh_sso: "MoH Single Sign-On",
   landing_invalid_credentials: "Invalid email or password.",
   landing_footer_encryption: "Government-grade end-to-end encryption",
   landing_footer_copyright: "© 2026 Ministry of Health · Hashemite Kingdom of Jordan · GDPR & HIPAA aligned",

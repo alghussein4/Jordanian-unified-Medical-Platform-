@@ -91,8 +91,6 @@ export const ar = {
   landing_remember_me: "تذكّرني",
   landing_forgot_password: "نسيت كلمة المرور؟",
   landing_signin_btn: "تسجيل دخول آمن",
-  landing_or: "أو",
-  landing_moh_sso: "الدخول الموحّد لوزارة الصحة",
   landing_invalid_credentials: "بريد إلكتروني أو كلمة مرور غير صحيحة.",
   landing_footer_encryption: "تشفير شامل بمستوى حكومي",
   landing_footer_copyright: "© 2026 وزارة الصحة · المملكة الأردنية الهاشمية · متوافق مع GDPR و HIPAA",

@@ -33,9 +33,7 @@ export function Sidebar() {
   return (
     <aside className="hidden md:flex md:flex-col md:w-64 md:shrink-0 border-r border-border bg-surface">
       <div className="px-5 py-6 flex items-center gap-3">
-        <span className="rounded-xl p-2 bg-[color-mix(in_oklch,var(--color-primary)_22%,var(--color-surface))] text-[var(--color-primary)] border border-[color-mix(in_oklch,var(--color-primary)_30%,transparent)]">
-          <Icon.Heart width={22} height={22} />
-        </span>
+        <Icon.Brand size={36} />
         <div>
           <p className="display text-xl font-bold leading-none">{t("brand")}</p>
           <p className="text-xs text-muted">{t("tagline")}</p>

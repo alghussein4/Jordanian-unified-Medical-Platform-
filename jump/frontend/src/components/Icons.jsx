@@ -1,4 +1,6 @@
 // Inline SVG icons — no icon library dep.
+import { useId } from "react";
+
 const baseProps = {
   width: 18, height: 18, viewBox: "0 0 24 24",
   fill: "none", stroke: "currentColor", strokeWidth: 1.6,
@@ -11,6 +13,52 @@ export const Icon = {
       <path d="M12 21s-7-4.35-7-10a4 4 0 0 1 7-2.65A4 4 0 0 1 19 11c0 5.65-7 10-7 10z" />
     </svg>
   ),
+  // Custom JUMP brand mark — rounded gradient tile + ECG heartbeat line +
+  // a 7-pointed star (subtle nod to the Jordanian flag's seven-point star).
+  Brand: ({ size = 32, ...p } = {}) => {
+    const uid = useId();
+    const tileId = `jump-brand-tile-${uid}`;
+    const strokeId = `jump-brand-stroke-${uid}`;
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 32 32"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        {...p}
+      >
+        <defs>
+          <linearGradient id={tileId} x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="var(--color-primary)" />
+            <stop offset="1" stopColor="var(--color-success)" />
+          </linearGradient>
+          <linearGradient id={strokeId} x1="0" y1="16" x2="32" y2="16" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="rgba(255,255,255,0.95)" />
+            <stop offset="1" stopColor="rgba(255,255,255,0.75)" />
+          </linearGradient>
+        </defs>
+        {/* Rounded tile */}
+        <rect x="0.5" y="0.5" width="31" height="31" rx="9" fill={`url(#${tileId})`} />
+        {/* Subtle inner highlight */}
+        <rect x="0.5" y="0.5" width="31" height="31" rx="9" fill="none" stroke="rgba(255,255,255,0.18)" />
+        {/* 7-point star (Jordan-flag reference) — top-right corner accent */}
+        <path
+          d="M24.5 6.5 l0.45 1.36 1.43 0.05 -1.16 0.84 0.42 1.37 -1.14 -0.86 -1.14 0.86 0.42 -1.37 -1.16 -0.84 1.43 -0.05 z"
+          fill="rgba(255,255,255,0.92)"
+        />
+        {/* ECG heartbeat line — the life signal */}
+        <path
+          d="M4 17 H10 L11.5 12.5 L13.5 21.5 L16 14 L18 19 L19.5 16.5 H28"
+          stroke={`url(#${strokeId})`}
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          fill="none"
+        />
+      </svg>
+    );
+  },
   Dashboard: (p) => (
     <svg {...baseProps} {...p}>
       <rect x="3" y="3" width="7" height="9" rx="1.5" />

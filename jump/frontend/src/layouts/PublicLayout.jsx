@@ -11,9 +11,7 @@ export function PublicLayout() {
       <header className="border-b border-border bg-bg/70 backdrop-blur sticky top-0 z-30">
         <div className="max-w-6xl mx-auto px-5 py-3 flex items-center justify-between">
           <Link to="/" className="flex items-center gap-2">
-            <span className="rounded-xl p-1.5 bg-[color-mix(in_oklch,var(--color-primary)_22%,var(--color-surface))] text-[var(--color-primary)] border border-[color-mix(in_oklch,var(--color-primary)_30%,transparent)]">
-              <Icon.Heart />
-            </span>
+            <Icon.Brand size={32} />
             <span className="display font-bold text-lg">JUMP</span>
             <span className="hidden md:inline text-xs text-muted">{t("tagline")}</span>
           </Link>
