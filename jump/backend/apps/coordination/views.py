@@ -1,6 +1,7 @@
 from django.utils import timezone
 from rest_framework import viewsets, generics, status
 from rest_framework.decorators import api_view, permission_classes, action
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -20,6 +21,7 @@ from .serializers import (
 )
 from apps.common.permissions import IsMoh, IsHospitalStaff
 from apps.common.audit import record
+from apps.patients.models import Patient
 
 
 class IsMohOrHospitalStaff(IsAuthenticated):
@@ -72,16 +74,79 @@ FATWA_REFS = [
 ]
 
 
+def _hospital_donor_queryset(user):
+    """Return a Donor queryset scoped to the user's hospital (MOH sees all)."""
+    if user.role == "MOH":
+        return Donor.objects.all()
+    if user.hospital_id:
+        return Donor.objects.filter(registering_hospital=user.hospital)
+    return Donor.objects.none()
+
+
+def _hospital_match_queryset(user):
+    """Return a Match queryset scoped to the user's hospital (MOH sees all)."""
+    if user.role == "MOH":
+        return Match.objects.all()
+    if user.hospital_id:
+        return Match.objects.filter(
+            donor__registering_hospital=user.hospital
+        ) | Match.objects.filter(
+            waiting_list_entry__hospital=user.hospital
+        )
+    return Match.objects.none()
+
+
 class DonorViewSet(viewsets.ModelViewSet):
-    queryset = Donor.objects.all()
     serializer_class = DonorSerializer
     permission_classes = [IsMohOrHospitalStaff]
 
+    def get_queryset(self):
+        return _hospital_donor_queryset(self.request.user)
+
+    def _assert_donor_ownership(self, donor):
+        user = self.request.user
+        if user.role == "MOH":
+            return
+        if donor.registering_hospital_id != user.hospital_id:
+            raise PermissionDenied("You do not have permission to modify this donor record.")
+
+    def _validate_patient_id(self, patient_id):
+        """Ensure the referenced patient belongs to the caller's hospital."""
+        if not patient_id:
+            return
+        user = self.request.user
+        if user.role == "MOH":
+            return
+        qs = Patient.objects.filter(id=patient_id)
+        if user.hospital_id:
+            qs = qs.filter(hospital=user.hospital)
+        else:
+            qs = Patient.objects.none()
+        if not qs.exists():
+            raise ValidationError({"patient_id": "Patient not found or does not belong to your hospital."})
+
     def perform_create(self, serializer):
+        user = self.request.user
+        hospital = user.hospital if user.is_authenticated else None
+        patient_id = self.request.data.get("patient_id")
+        self._validate_patient_id(patient_id)
         donor = serializer.save(
-            attending_user=self.request.user if self.request.user.is_authenticated else None
+            attending_user=user if user.is_authenticated else None,
+            registering_hospital=hospital,
         )
         record(self.request, "donor.create", "Donor", donor.id, after=DonorSerializer(donor).data)
+
+    def update(self, request, *args, **kwargs):
+        donor = self.get_object()
+        self._assert_donor_ownership(donor)
+        patient_id = request.data.get("patient_id")
+        self._validate_patient_id(patient_id)
+        return super().update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        donor = self.get_object()
+        self._assert_donor_ownership(donor)
+        return super().destroy(request, *args, **kwargs)
 
 
 class WaitingListView(generics.ListAPIView):
@@ -89,7 +154,14 @@ class WaitingListView(generics.ListAPIView):
     permission_classes = [IsMohOrHospitalStaff]
 
     def get_queryset(self):
-        qs = WaitingListEntry.objects.all()
+        user = self.request.user
+        if user.role == "MOH":
+            qs = WaitingListEntry.objects.all()
+        elif user.hospital_id:
+            qs = WaitingListEntry.objects.filter(hospital=user.hospital)
+        else:
+            return WaitingListEntry.objects.none()
+
         organ = self.request.query_params.get("organ")
         urgency = self.request.query_params.get("urgency")
         if organ:
@@ -102,16 +174,35 @@ class WaitingListView(generics.ListAPIView):
 
 
 class MatchViewSet(viewsets.ModelViewSet):
-    queryset = Match.objects.all()
     serializer_class = MatchSerializer
     permission_classes = [IsMohOrHospitalStaff]
 
     def get_queryset(self):
-        qs = Match.objects.all()
+        qs = _hospital_match_queryset(self.request.user)
         st = self.request.query_params.get("status")
         if st:
             qs = qs.filter(status=st)
         return qs
+
+    def _assert_moh(self):
+        if self.request.user.role != "MOH":
+            raise PermissionDenied("Only MoH users may modify match records.")
+
+    def create(self, request, *args, **kwargs):
+        self._assert_moh()
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        self._assert_moh()
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        self._assert_moh()
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        self._assert_moh()
+        return super().destroy(request, *args, **kwargs)
 
     @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated, IsMoh])
     def approve(self, request, pk=None):
@@ -134,12 +225,12 @@ class MatchViewSet(viewsets.ModelViewSet):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsMohOrHospitalStaff])
 def generate_family_consent(request):
     donor_id = request.data.get("donor_id")
     if not donor_id:
         return Response({"detail": "donor_id required"}, status=400)
-    donor = Donor.objects.filter(id=donor_id).first()
+    donor = _hospital_donor_queryset(request.user).filter(id=donor_id).first()
     if not donor:
         return Response({"detail": "donor not found"}, status=404)
     pkg_text = CONSENT_TEMPLATE_AR + "\n\n---\n\n" + CONSENT_TEMPLATE_EN
@@ -151,9 +242,9 @@ def generate_family_consent(request):
 
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsMohOrHospitalStaff])
 def readiness_for_match(request, match_id):
-    match = Match.objects.filter(id=match_id).first()
+    match = _hospital_match_queryset(request.user).filter(id=match_id).first()
     if not match:
         return Response({"detail": "match not found"}, status=404)
     score, _ = TransplantReadinessScore.objects.get_or_create(

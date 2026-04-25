@@ -9,8 +9,8 @@ from .views import (
 )
 
 router = DefaultRouter()
-router.register("donors", DonorViewSet)
-router.register("matches", MatchViewSet)
+router.register("donors", DonorViewSet, basename="donor")
+router.register("matches", MatchViewSet, basename="match")
 
 urlpatterns = [
     path("waiting-list", WaitingListView.as_view()),

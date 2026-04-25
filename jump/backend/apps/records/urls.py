@@ -3,7 +3,7 @@ from rest_framework.routers import DefaultRouter
 from .views import DocumentViewSet, viability_for_patient, generate_viability
 
 router = DefaultRouter()
-router.register("documents", DocumentViewSet)
+router.register("documents", DocumentViewSet, basename="document")
 
 urlpatterns = [
     path("", include(router.urls)),

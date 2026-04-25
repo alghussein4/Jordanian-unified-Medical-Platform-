@@ -12,6 +12,7 @@ from apps.patients.serializers import PatientSerializer
 class DonorSerializer(serializers.ModelSerializer):
     patient = PatientSerializer(read_only=True)
     patient_id = serializers.IntegerField(write_only=True, required=False, allow_null=True)
+    registering_hospital = serializers.PrimaryKeyRelatedField(read_only=True)
     registering_hospital_name = serializers.CharField(source="registering_hospital.name_en", read_only=True)
 
     class Meta:

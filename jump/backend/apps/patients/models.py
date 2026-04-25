@@ -30,6 +30,9 @@ class Patient(models.Model):
     registered_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True
     )
+    hospital = models.ForeignKey(
+        "accounts.Hospital", on_delete=models.SET_NULL, null=True, blank=True, related_name="patients"
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

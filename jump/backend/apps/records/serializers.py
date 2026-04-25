@@ -32,7 +32,7 @@ class DocumentSerializer(serializers.ModelSerializer):
             "extracted_fields",
             "imaging_findings",
         )
-        read_only_fields = ("status", "ocr_started_at", "ocr_completed_at", "created_at")
+        read_only_fields = ("patient", "status", "ocr_started_at", "ocr_completed_at", "created_at")
 
 
 class OrganViabilityAssessmentSerializer(serializers.ModelSerializer):

@@ -2,6 +2,7 @@ import time
 from django.utils import timezone
 from rest_framework import viewsets, status, generics
 from rest_framework.decorators import api_view, permission_classes
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -43,12 +44,43 @@ MOCK_VIABILITY = [
 ]
 
 
+class IsMohOrHospitalStaff(IsAuthenticated):
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        return getattr(request.user, "role", None) in ("MOH", "DOCTOR", "LAB_TECH")
+
+
+def _scoped_patient(user, patient_id):
+    """Return the Patient if it is accessible by user, else None."""
+    qs = Patient.objects.filter(id=patient_id)
+    if user.role != "MOH":
+        if not user.hospital_id:
+            return None
+        qs = qs.filter(hospital=user.hospital)
+    return qs.first()
+
+
 class DocumentViewSet(viewsets.ModelViewSet):
-    queryset = Document.objects.all()
     serializer_class = DocumentSerializer
+    permission_classes = [IsMohOrHospitalStaff]
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.role == "MOH":
+            return Document.objects.all()
+        if user.hospital_id:
+            return Document.objects.filter(patient__hospital=user.hospital)
+        return Document.objects.none()
+
+    def _assert_patient_access(self, document):
+        user = self.request.user
+        if user.role == "MOH":
+            return
+        if document.patient.hospital_id != user.hospital_id:
+            raise PermissionDenied("You do not have access to this document.")
 
     def create(self, request, *args, **kwargs):
-        # Round 1: simulate the upload + OCR latency
         patient_id = request.data.get("patient")
         kind = request.data.get("kind", "lab_report")
         file = request.FILES.get("file")
@@ -56,8 +88,12 @@ class DocumentViewSet(viewsets.ModelViewSet):
         if not patient_id:
             return Response({"detail": "patient is required"}, status=400)
 
+        patient = _scoped_patient(request.user, patient_id)
+        if not patient:
+            return Response({"detail": "patient not found"}, status=404)
+
         doc = Document.objects.create(
-            patient_id=patient_id,
+            patient=patient,
             uploaded_by=request.user if request.user.is_authenticated else None,
             kind=kind,
             file=file,
@@ -67,7 +103,6 @@ class DocumentViewSet(viewsets.ModelViewSet):
 
         time.sleep(1)
 
-        # Populate canned extracted fields and imaging findings
         for k, v, c in MOCK_FIELDS:
             ExtractedField.objects.create(document=doc, field_key=k, field_value=v, confidence=c)
         if kind in ("imaging", "radiology_report"):
@@ -80,25 +115,44 @@ class DocumentViewSet(viewsets.ModelViewSet):
 
         return Response(DocumentSerializer(doc).data, status=201)
 
+    def update(self, request, *args, **kwargs):
+        document = self.get_object()
+        self._assert_patient_access(document)
+        return super().update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        document = self.get_object()
+        self._assert_patient_access(document)
+        return super().destroy(request, *args, **kwargs)
+
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsMohOrHospitalStaff])
 def viability_for_patient(request, patient_id):
-    items = OrganViabilityAssessment.objects.filter(patient_id=patient_id)
+    patient = _scoped_patient(request.user, patient_id)
+    if not patient:
+        return Response({"detail": "patient not found"}, status=404)
+    items = OrganViabilityAssessment.objects.filter(patient=patient)
     return Response(OrganViabilityAssessmentSerializer(items, many=True).data)
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsMohOrHospitalStaff])
 def generate_viability(request):
     """Generate a fresh viability report (canned)."""
     patient_id = request.data.get("patient_id")
     document_id = request.data.get("document_id")
     if not patient_id:
         return Response({"detail": "patient_id required"}, status=400)
-    patient = Patient.objects.filter(id=patient_id).first()
+
+    patient = _scoped_patient(request.user, patient_id)
     if not patient:
         return Response({"detail": "patient not found"}, status=404)
+
+    if document_id is not None:
+        document_qs = Document.objects.filter(id=document_id, patient=patient)
+        if not document_qs.exists():
+            return Response({"detail": "document not found or does not belong to this patient"}, status=404)
 
     time.sleep(1)
     OrganViabilityAssessment.objects.filter(patient=patient, source_document_id=document_id).delete()
