@@ -57,11 +57,12 @@ pip install -r jump/backend/requirements.txt
 # Install Node deps
 cd jump/frontend && npm install
 
-# Migrate + seed
+# Migrate
 cd jump/backend
 python manage.py migrate
-python manage.py seed
 ```
+
+All demo data — users, hospitals, patients, donors, waiting list, matches, FAQ, surveillance stats — already lives in the connected Postgres database and is never overwritten by the application. Use the Django admin (`/admin`) or any SQL client to inspect or extend it.
 
 ### Demo credentials
 
@@ -208,7 +209,7 @@ jump/
 │   ├── manage.py
 │   ├── jump/                settings, urls, celery, asgi/wsgi
 │   └── apps/
-│       ├── accounts         users, JWT, /auth, /me, /hospitals, seed cmd
+│       ├── accounts         users, JWT, /auth, /me, /hospitals
 │       ├── common           shared mixins, OKLCH-aware helpers, audit log
 │       ├── patients         /patients (hospital-scoped)
 │       ├── records          /records/documents, /records/viability
@@ -240,19 +241,19 @@ jump/
 
 ---
 
-## Seed data (highlights)
+## Demo data (highlights)
 
-`python manage.py seed` populates a believable nationwide snapshot:
+The connected Postgres database already contains a believable nationwide snapshot:
 
-- **3 demo users** — doctor, lab tech, MoH coordinator
-- **8 hospitals** across 7 governorates with surgical-team and ICU-bed status
-- **Patients, donors, waiting list** sized to the brief (8 raw waiting + 847 anonymised national rollup)
+- **29 staff accounts** — 13 doctors, 11 lab techs, 5 MoH coordinators (the 3 demo logins above plus 26 named clinicians spread across the network)
+- **6 hospitals** across the major governorates with surgical-team and ICU-bed status
+- **50 patients**, with a waiting list and donor roster sized to the brief
 - **One heart match seeded with ~1h 23m of cold-ischemia remaining** in `awaiting_moh` — log in as MoH and you can approve and connect it live
-- **Three active outbreaks** (one critical) tied to governorate centroids
-- **12 months of utilisation + mortality stats**, no duplicate `period_month` rows
-- **23 877 registered donors total**, **23 deaths last month** — the same numbers the public portal hero displays
+- **Active outbreak surveillance** tied to governorate centroids
+- **Six months of utilisation + mortality stats**, no duplicate `period_month` rows
+- **30 public donor registrations** plus the live counters the public portal hero displays
 
-The cold-ischemia ticker (`apps.coordination.tasks.tick_cold_ischemia`, scheduled by Celery beat every 60s) decrements clocks and flips status to `expired` when they reach zero.
+The cold-ischemia ticker (`apps.coordination.tasks.tick_cold_ischemia`, scheduled by Celery beat every 60s) decrements clocks in Postgres and flips status to `expired` when they reach zero.
 
 ---
 
