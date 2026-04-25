@@ -16,6 +16,7 @@ const HOSPITAL_ITEMS = [
 const MOH_ITEMS = [
   { to: "/app/coordination",  icon: Icon.Coord,        key: "nav_coordination" },
   { to: "/app/surveillance",  icon: Icon.Map,          key: "nav_surveillance" },
+  { to: "/app/users",         icon: Icon.Users,        key: "nav_users" },
 ];
 
 const ALL_ITEMS = [

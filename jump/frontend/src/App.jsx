@@ -24,6 +24,7 @@ import Labs from "./pages/hospital/Labs.jsx";
 
 import Coordination from "./pages/moh/Coordination.jsx";
 import Surveillance from "./pages/moh/Surveillance.jsx";
+import Users from "./pages/moh/Users.jsx";
 
 import Settings from "./pages/shared/Settings.jsx";
 
@@ -62,6 +63,7 @@ export default function App() {
         <Route path="labs" element={<Labs />} />
         <Route path="coordination" element={<Coordination />} />
         <Route path="surveillance" element={<Surveillance />} />
+        <Route path="users" element={<Users />} />
         <Route path="settings" element={<Settings />} />
       </Route>
 

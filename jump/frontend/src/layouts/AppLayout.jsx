@@ -5,7 +5,7 @@ import { useAuth } from "../lib/auth";
 
 // Routes that only the Ministry of Health may visit. Everything else under
 // /app is open to any authenticated user (DOCTOR, LAB_TECH, MOH).
-const MOH_ONLY = new Set(["/app/coordination", "/app/surveillance"]);
+const MOH_ONLY = new Set(["/app/coordination", "/app/surveillance", "/app/users"]);
 
 // Routes that hospital staff own. MoH coordinators can still read them
 // (they need oversight), so this set is empty by default — kept here as a
