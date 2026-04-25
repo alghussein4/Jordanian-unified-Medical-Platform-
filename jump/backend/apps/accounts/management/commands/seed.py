@@ -46,9 +46,46 @@ HOSPITALS = [
 ]
 
 DEMO_USERS = [
+    # The three demo accounts that match the credentials shown in the README
+    # and on the login screen. These never change.
     ("doctor@jump.jo", "Dr. Layla Haddad",   "DOCTOR",   0),
     ("lab@jump.jo",    "Tech Omar Tarawneh", "LAB_TECH", 0),
     ("moh@jump.jo",    "Coord. Rania Saleh", "MOH",      None),
+]
+
+# Additional realistic staff so the MoH "Users" page reflects a true national
+# transplant network — clinicians and lab techs at each authorized hospital,
+# plus a small MoH coordination team. All accounts share DEMO_PASSWORD.
+EXTRA_STAFF = [
+    # Dr. <name>, role, hospital index (0..5 from HOSPITALS list)
+    ("Dr. Khalid Bishara",       "DOCTOR",   0),
+    ("Dr. Maya Al-Faisal",       "DOCTOR",   0),
+    ("Dr. Faris Mansour",        "DOCTOR",   1),
+    ("Dr. Sara Hijazi",          "DOCTOR",   1),
+    ("Dr. Tariq Al-Qudah",       "DOCTOR",   2),
+    ("Dr. Hala Khasawneh",       "DOCTOR",   2),
+    ("Dr. Yousef Al-Majali",     "DOCTOR",   3),
+    ("Dr. Lina Touqan",          "DOCTOR",   4),
+    ("Dr. Marwan Al-Hourani",    "DOCTOR",   4),
+    ("Dr. Nadia Al-Zoubi",       "DOCTOR",   5),
+    ("Dr. Walid Sabbagh",        "DOCTOR",   1),
+    ("Dr. Reem Barakat",         "DOCTOR",   2),
+
+    ("Tech Hassan Younes",       "LAB_TECH", 0),
+    ("Tech Dana Sayegh",         "LAB_TECH", 1),
+    ("Tech Bashar Habash",       "LAB_TECH", 1),
+    ("Tech Nour Khoury",         "LAB_TECH", 2),
+    ("Tech Karim Daher",         "LAB_TECH", 2),
+    ("Tech Iman Abu-Ghosh",      "LAB_TECH", 3),
+    ("Tech Ziad Halaby",         "LAB_TECH", 4),
+    ("Tech Lubna Nashashibi",    "LAB_TECH", 4),
+    ("Tech Adel Dabbas",         "LAB_TECH", 5),
+    ("Tech Ibrahim Hammad",      "LAB_TECH", 0),
+
+    ("Coord. Heba Al-Bashir",    "MOH",      None),
+    ("Coord. Munir Al-Awwad",    "MOH",      None),
+    ("Coord. Razan Al-Saadi",    "MOH",      None),
+    ("Coord. Saif Al-Tamimi",    "MOH",      None),
 ]
 
 DEMO_PASSWORD = "JumpDemo!2026"
@@ -148,6 +185,26 @@ class Command(BaseCommand):
         for email, name, role, hosp_idx in DEMO_USERS:
             u = User(
                 email=email, full_name=name, role=role,
+                hospital=hospitals[hosp_idx] if hosp_idx is not None else None,
+            )
+            u.set_password(DEMO_PASSWORD)
+            u.save()
+
+        self.stdout.write("Creating extra staff so the network looks realistic...")
+        for name, role, hosp_idx in EXTRA_STAFF:
+            # Build a plausible work email from the person's name. Strip the
+            # "Dr."/"Tech"/"Coord." prefix so the email reads like a real one.
+            local = (
+                name.split(" ", 1)[1]
+                .lower()
+                .replace(".", "")
+                .replace(" ", ".")
+                .replace("'", "")
+            )
+            u = User(
+                email=f"{local}@jump.jo",
+                full_name=name,
+                role=role,
                 hospital=hospitals[hosp_idx] if hosp_idx is not None else None,
             )
             u.set_password(DEMO_PASSWORD)
