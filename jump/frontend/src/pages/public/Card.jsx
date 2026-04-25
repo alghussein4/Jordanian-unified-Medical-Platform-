@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
-import axios from "axios";
 import { QRCodeSVG } from "qrcode.react";
 import { Card, Button, Badge, LoadingBlock } from "../../components/UI";
 import { Icon } from "../../components/Icons";
+import { api } from "../../lib/api";
 import { useT } from "../../lib/i18n";
 import { fmtDate } from "../../lib/format";
 
@@ -15,20 +15,7 @@ export default function CardPage() {
   const [err, setErr] = useState(null);
 
   useEffect(() => {
-    if (token === "demo") {
-      setData({
-        full_name: "Yousef Al-Khatib",
-        national_id: "9871234567",
-        dob: "1981-03-14",
-        organs_pledged: ["heart","liver","kidney","lungs","pancreas","cornea"],
-        signed_at: new Date().toISOString(),
-        qr_token: "DEMO-TOKEN-FOR-DISPLAY",
-        family_notified: true,
-      });
-      setLoading(false);
-      return;
-    }
-    axios.get(`/api/v1/portal/card/${token}`)
+    api.get(`/portal/card/${token}`)
       .then((r) => setData(r.data))
       .catch((e) => setErr(e?.response?.status === 404 ? "Card not found" : "Could not load card"))
       .finally(() => setLoading(false));

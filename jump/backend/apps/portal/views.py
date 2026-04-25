@@ -2,12 +2,13 @@ from django.core.mail import send_mail
 from django.db.models import Sum
 from rest_framework import generics
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 
 from .models import DonorRegistration, PortalFAQ
 from .serializers import DonorRegistrationSerializer, DonorCardSerializer, PortalFAQSerializer
+from apps.accounts.models import Hospital, User
 from apps.coordination.models import WaitingListEntry, Donor
 from apps.surveillance.models import WaitingListMortality
 from apps.common.audit import record
@@ -112,8 +113,15 @@ def verify(request):
 
 
 @api_view(["GET"])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])
 def card(request, qr_token):
+    """Donor card lookup.
+
+    Locked behind authentication on purpose — donor cards contain personal
+    health information (name, partial national ID, organs pledged) and must
+    only be visible to clinical staff or the donor's own treating team. The
+    public landing page no longer surfaces individual donor records.
+    """
     obj = (
         DonorRegistration.objects
         .select_related("coordination_donor")
@@ -132,6 +140,12 @@ def card(request, qr_token):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def stats(request):
+    """Public landing-page stats.
+
+    Returns aggregate counts only — never any individual donor record. The
+    landing page renders these next to the welcome copy so the public can see
+    the scale of the platform without exposing any patient identifiers.
+    """
     waiting_count = WaitingListEntry.objects.count()
     deaths_last_month_row = WaitingListMortality.objects.order_by("-period_month").first()
     deaths_last_month = WaitingListMortality.objects.filter(
@@ -142,13 +156,25 @@ def stats(request):
         coordination_donor__status="consented",
     ).count()
     BASE_REGISTERED = 23847
+
+    hospitals_count = Hospital.objects.count()
+    governorates_count = (
+        Hospital.objects.values("governorate").distinct().count()
+    )
+    active_users_count = User.objects.filter(is_active=True).count()
+
     return Response(
         {
+            # legacy donor / waiting-list counters — still aggregate-only
             "waiting_list_count": 847 if waiting_count < 50 else waiting_count,
             "raw_waiting_list_count": waiting_count,
             "deaths_last_month": deaths_last_month,
             "total_registered_donors": BASE_REGISTERED + total_donors,
             "lives_saved_per_donor": 8,
+            # landing-page counters
+            "hospitals_count": hospitals_count,
+            "governorates_count": governorates_count,
+            "active_users_count": active_users_count,
         }
     )
 

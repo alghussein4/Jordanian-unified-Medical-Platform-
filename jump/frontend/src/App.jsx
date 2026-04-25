@@ -3,14 +3,11 @@ import { useAuth } from "./lib/auth";
 
 import { PublicLayout } from "./layouts/PublicLayout";
 import { AppLayout } from "./layouts/AppLayout";
-import { AuthLayout } from "./layouts/AuthLayout";
 
-import Portal from "./pages/public/Portal.jsx";
+import Landing from "./pages/public/Landing.jsx";
 import Register from "./pages/public/Register.jsx";
 import Card from "./pages/public/Card.jsx";
 import Faq from "./pages/public/Faq.jsx";
-
-import Login from "./pages/auth/Login.jsx";
 
 import Dashboard from "./pages/hospital/Dashboard.jsx";
 import Patients from "./pages/hospital/Patients.jsx";
@@ -30,7 +27,7 @@ import Settings from "./pages/shared/Settings.jsx";
 
 function RootRedirect() {
   const { user } = useAuth();
-  if (!user) return <Portal />;
+  if (!user) return <Landing />;
   if (user.role === "MOH") return <Navigate to="/app/coordination" replace />;
   return <Navigate to="/app/dashboard" replace />;
 }
@@ -38,16 +35,14 @@ function RootRedirect() {
 export default function App() {
   return (
     <Routes>
-      <Route element={<PublicLayout />}>
-        <Route path="/" element={<RootRedirect />} />
-        <Route path="/portal" element={<Portal />} />
-        <Route path="/register" element={<Register />} />
-        <Route path="/card/:token" element={<Card />} />
-        <Route path="/faq" element={<Faq />} />
-      </Route>
+      {/* Landing & sign-in live outside any layout — the page is self-contained. */}
+      <Route path="/" element={<RootRedirect />} />
+      <Route path="/login" element={<Landing />} />
+      <Route path="/portal" element={<Navigate to="/" replace />} />
 
-      <Route element={<AuthLayout />}>
-        <Route path="/login" element={<Login />} />
+      <Route element={<PublicLayout />}>
+        <Route path="/register" element={<Register />} />
+        <Route path="/faq" element={<Faq />} />
       </Route>
 
       <Route path="/app" element={<AppLayout />}>
@@ -64,6 +59,7 @@ export default function App() {
         <Route path="coordination" element={<Coordination />} />
         <Route path="surveillance" element={<Surveillance />} />
         <Route path="users" element={<Users />} />
+        <Route path="card/:token" element={<Card />} />
         <Route path="settings" element={<Settings />} />
       </Route>
 

@@ -21,7 +21,7 @@ export function PublicLayout() {
             <Link className="hidden md:inline text-sm hover:text-[var(--color-primary)] mx-2" to="/faq">
               {t("portal_faq_title")}
             </Link>
-            <Link className="hidden md:inline text-sm hover:text-[var(--color-primary)] mx-2" to="/login">
+            <Link className="hidden md:inline text-sm hover:text-[var(--color-primary)] mx-2" to="/">
               {t("login_btn")}
             </Link>
             <button onClick={() => setLang(lang === "en" ? "ar" : "en")} className="rounded-xl border border-border px-2 py-1 mono text-xs hover:bg-elevated">{lang.toUpperCase()}</button>

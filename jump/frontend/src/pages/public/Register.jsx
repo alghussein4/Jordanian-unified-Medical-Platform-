@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import axios from "axios";
 import { useT } from "../../lib/i18n";
 import { Button, Card, Badge } from "../../components/UI";
@@ -9,9 +9,14 @@ const ORGAN_LIST = ["heart","liver","kidney","lungs","pancreas","cornea"];
 
 export default function Register() {
   const { t } = useT();
-  const nav = useNavigate();
   const [step, setStep] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  // After a successful submission the donor sees a confirmation panel — the
+  // real donor card is no longer rendered to anonymous visitors. The donor
+  // must verify their email and be approved by staff before any clinician
+  // can view the card.
+  const [submitted, setSubmitted] = useState(null);
+  const [error, setError] = useState("");
   const [form, setForm] = useState({
     national_id: "", full_name: "", email: "", dob: "",
     organs_pledged: ["heart","liver","kidney","lungs","pancreas","cornea"],
@@ -26,13 +31,46 @@ export default function Register() {
 
   const submit = async () => {
     setSubmitting(true);
+    setError("");
     try {
       const { data } = await axios.post("/api/v1/portal/register", form);
-      nav(`/card/${data.qr_token}`);
+      setSubmitted({
+        detail:
+          data?.detail ||
+          t(
+            "portal_register_done_default",
+            "Registration submitted. Please check your email to confirm.",
+          ),
+        email: form.email,
+      });
+    } catch (ex) {
+      setError(
+        ex?.response?.data?.detail ||
+          t("portal_register_error", "We could not submit your registration. Please try again."),
+      );
     } finally {
       setSubmitting(false);
     }
   };
+
+  if (submitted) {
+    return (
+      <div className="max-w-2xl mx-auto px-5 py-14 text-center">
+        <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-[color-mix(in_oklch,var(--color-primary)_22%,var(--color-surface))] text-[var(--color-primary)] border border-[color-mix(in_oklch,var(--color-primary)_38%,transparent)] mb-5">
+          <Icon.Check />
+        </div>
+        <h1 className="display text-3xl font-bold">
+          {t("portal_register_done_title", "Thank you")}
+        </h1>
+        <p className="text-muted mt-3">{submitted.detail}</p>
+        <p className="text-xs text-muted mt-5 mono">{submitted.email}</p>
+        <div className="mt-8 flex flex-wrap justify-center gap-3">
+          <Button to="/">{t("portal_register_done_home", "Return home")}</Button>
+          <Button to="/faq" variant="secondary">{t("portal_faq_title")}</Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-3xl mx-auto px-5 py-10 md:py-14">
@@ -142,9 +180,14 @@ export default function Register() {
               {t("next")} <Icon.ArrowRight />
             </Button>
           ) : (
-            <Button onClick={submit} disabled={!form.consent || submitting}>
-              {submitting ? t("loading") : <>{t("finish")} <Icon.Check /></>}
-            </Button>
+            <>
+              <Button onClick={submit} disabled={!form.consent || submitting}>
+                {submitting ? t("loading") : <>{t("finish")} <Icon.Check /></>}
+              </Button>
+              {error && (
+                <p className="ml-auto text-sm text-[var(--color-danger)]">{error}</p>
+              )}
+            </>
           )}
         </div>
       </Card>
