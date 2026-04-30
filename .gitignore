@@ -1,51 +1,42 @@
-# See https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files for more about ignoring files.
+# Python
+.pythonlibs/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+.pytest_cache/
 
-# compiled output
-dist
-tmp
-out-tsc
+# Node
+node_modules/
+.vite/
+dist/
 *.tsbuildinfo
-.expo
-.expo-shared
 
-# dependencies
-node_modules
+# Host platform / IDE
+.local/
+.cache/
+.config/
+.agents/
+.upm/
 
-# IDEs and editors
-/.idea
-.project
-.classpath
-.c9/
-*.launch
-.settings/
-*.sublime-workspace
+# Logs / runtime
+*.log
+celerybeat-schedule
+celerybeat.pid
 
-# IDE - VSCode
-.vscode/*
-!.vscode/settings.json
-!.vscode/tasks.json
-!.vscode/launch.json
-!.vscode/extensions.json
+# Env / secrets
+.env
+.env.local
+*.sqlite3
 
-# misc
-/.sass-cache
-/connect.lock
-/coverage
-/libpeerconnection.log
-npm-debug.log
-yarn-error.log
-testem.log
-/typings
-
-# System Files
+# OS
 .DS_Store
 Thumbs.db
 
-.cursor/rules/nx-rules.mdc
-.github/instructions/nx.instructions.md
+# Media uploads (user-generated content)
+jump/backend/media/uploads/
 
-# Replit
-.cache/
-.local/
-
-jump/backend/celerybeat-schedule
+# User-attached assets in workspace (not part of the app source)
+attached_assets/
