@@ -11,6 +11,7 @@ import Faq from "./pages/public/Faq.jsx";
 
 import Dashboard from "./pages/hospital/Dashboard.jsx";
 import Patients from "./pages/hospital/Patients.jsx";
+import PatientDetail from "./pages/hospital/PatientDetail.jsx";
 import NewPatient from "./pages/hospital/NewPatient.jsx";
 import Records from "./pages/hospital/Records.jsx";
 import OcrImaging from "./pages/hospital/OcrImaging.jsx";
@@ -50,6 +51,7 @@ export default function App() {
         <Route path="dashboard" element={<Dashboard />} />
         <Route path="patients" element={<Patients />} />
         <Route path="patients/new" element={<NewPatient />} />
+        <Route path="patients/:id" element={<PatientDetail />} />
         <Route path="records" element={<Records />} />
         <Route path="imaging" element={<OcrImaging />} />
         <Route path="intelligence" element={<Intelligence />} />

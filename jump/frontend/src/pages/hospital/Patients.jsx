@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { Card, BloodPill, Badge, PageHeader, Button, LoadingBlock } from "../../components/UI";
 import { Icon } from "../../components/Icons";
@@ -8,12 +8,13 @@ import { fmtDate } from "../../lib/format";
 
 export default function Patients() {
   const { t } = useT();
+  const navigate = useNavigate();
   const [patients, setPatients] = useState([]);
   const [q, setQ] = useState("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    api.get("/patients/").then((r) => setPatients(r.data)).finally(()=>setLoading(false));
+    api.get("/patients/").then((r) => setPatients(Array.isArray(r.data) ? r.data : r.data.results || [])).finally(()=>setLoading(false));
   }, []);
 
   const filtered = useMemo(() => {
@@ -61,10 +62,24 @@ export default function Patients() {
               </thead>
               <tbody>
                 {filtered.map((p) => (
-                  <tr key={p.id} className="border-t border-border hover:bg-elevated/40">
+                  <tr
+                    key={p.id}
+                    role="link"
+                    tabIndex={0}
+                    onClick={() => navigate(`/app/patients/${p.id}`)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        navigate(`/app/patients/${p.id}`);
+                      }
+                    }}
+                    className="border-t border-border hover:bg-elevated/40 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+                  >
                     <td className="px-4 py-3">
-                      <p className="font-medium">{p.full_name_en}</p>
-                      <p className="text-xs text-muted ar">{p.full_name_ar}</p>
+                      <Link to={`/app/patients/${p.id}`} className="block" onClick={(e)=>e.stopPropagation()}>
+                        <p className="font-medium hover:underline">{p.full_name_en}</p>
+                        <p className="text-xs text-muted ar">{p.full_name_ar}</p>
+                      </Link>
                     </td>
                     <td className="px-4 py-3 mono text-xs">{p.national_id}</td>
                     <td className="px-4 py-3"><BloodPill type={p.blood_type} /></td>
