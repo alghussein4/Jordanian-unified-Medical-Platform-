@@ -1,8 +1,8 @@
 """Vision-LLM analysis for uploaded medical imaging.
 
-Uses Anthropic Claude through the Replit AI Integrations proxy so we don't
-manage API keys ourselves. The model is a *general-purpose* vision LLM, not an
-FDA / CE-marked radiology device — the frontend banner makes that explicit.
+Uses Anthropic Claude via the configured AI gateway (base URL + API key read
+from environment variables). The model is a *general-purpose* vision LLM, not
+an FDA / CE-marked radiology device — the frontend banner makes that explicit.
 
 Flow:
 1. The view passes the raw bytes + mime type of the uploaded image.
