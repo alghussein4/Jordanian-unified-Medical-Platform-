@@ -35,8 +35,8 @@ celerybeat.pid
 .DS_Store
 Thumbs.db
 
-# Media uploads (user-generated content)
-jump/backend/media/uploads/
+# Media uploads (user-generated content - all of media/ is runtime data)
+jump/backend/media/
 
 # User-attached assets in workspace (not part of the app source)
 attached_assets/
