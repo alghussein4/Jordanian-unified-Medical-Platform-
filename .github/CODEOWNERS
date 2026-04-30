@@ -1,0 +1,24 @@
+# Code owners for JUMP — Jordanian Unified Medical Platform.
+#
+# Every pull request that touches any file in this repo will automatically
+# request a review from the listed owner(s). Combined with the branch
+# protection rule that requires code-owner approval, this means no change
+# can be merged into `main` without explicit owner sign-off.
+#
+# Syntax: <pattern>  <owner1> [owner2 ...]
+# The LAST matching pattern wins, so put the most specific rules at the bottom.
+
+# Default: everything is owned by the project lead.
+*                       @BasilH0
+
+# Architectural surfaces — call these out explicitly so future co-owners
+# know they need extra scrutiny. (Owner is still @BasilH0 today, but the
+# explicit rules make the intent obvious in `git blame` and code review.)
+/jump/backend/jump/             @BasilH0
+/jump/backend/apps/*/models.py  @BasilH0
+/jump/backend/apps/*/migrations/ @BasilH0
+/jump/frontend/src/lib/         @BasilH0
+/jump/frontend/src/App.jsx      @BasilH0
+/.github/                       @BasilH0
+/.gitignore                     @BasilH0
+/requirements.txt               @BasilH0
