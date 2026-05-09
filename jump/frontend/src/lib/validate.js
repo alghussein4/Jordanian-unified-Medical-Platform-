@@ -77,9 +77,11 @@ export function arNameKeyDown(e) {
   if (e.key !== " " && !RX_AR_CHAR.test(e.key)) e.preventDefault();
 }
 
-// Date inputs: block all typing — picker only.
+// Date inputs: allow navigation, copy/paste, and clearing — block free typing.
 export function dateKeyDown(e) {
-  if (!["Tab", "Escape"].includes(e.key)) e.preventDefault();
+  if (e.ctrlKey || e.metaKey) return;
+  if (NAV_KEYS.includes(e.key)) return;
+  e.preventDefault();
 }
 
 export const todayISO = () => new Date().toISOString().split("T")[0];

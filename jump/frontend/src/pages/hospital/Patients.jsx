@@ -64,7 +64,7 @@ export default function Patients() {
         headers: { "Content-Type": "multipart/form-data" },
       });
       setImported(data);
-      if (data.existing_patient_id) {
+      if (data.existing_patient_id || data.existing_at_other_hospital) {
         setShowDup(true);
       } else {
         setShowReview(true);
@@ -219,19 +219,24 @@ export default function Patients() {
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => setShowDup(false)}>
           <Card className="w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
             <h3 className="display text-lg font-semibold mb-1">{t("import_existing_title")}</h3>
-            <p className="text-xs text-muted mb-4">{t("import_existing_sub")}</p>
+            <p className="text-xs text-muted mb-4">
+              {imported.existing_at_other_hospital
+                ? "A patient with this National ID is already registered at another hospital. Contact the Ministry of Health to request a transfer."
+                : t("import_existing_sub")}
+            </p>
             <div className="rounded-xl border border-border bg-bg p-3 text-sm">
               <p><span className="text-muted">National ID:</span> <span className="mono">{imported.extracted?.national_id}</span></p>
               <p><span className="text-muted">Name:</span> {imported.extracted?.full_name_en}</p>
             </div>
             <div className="flex justify-end gap-2 mt-5">
-              <Button variant="ghost" onClick={() => { setShowDup(false); setImported(null); }}>{t("cancel")}</Button>
-              <Button variant="secondary" onClick={() => { setShowDup(false); setShowReview(true); }}>
-                {t("import_create_new")}
+              <Button variant="ghost" onClick={() => { setShowDup(false); setImported(null); }}>
+                {imported.existing_at_other_hospital ? "Close" : t("cancel")}
               </Button>
-              <Button onClick={() => navigate(`/app/patients/${imported.existing_patient_id}`)}>
-                {t("import_open_existing")}
-              </Button>
+              {imported.existing_patient_id && (
+                <Button onClick={() => navigate(`/app/patients/${imported.existing_patient_id}`)}>
+                  {t("import_open_existing")}
+                </Button>
+              )}
             </div>
           </Card>
         </div>

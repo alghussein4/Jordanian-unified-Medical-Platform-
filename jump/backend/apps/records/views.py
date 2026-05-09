@@ -481,16 +481,25 @@ def import_patient_file_view(request):
 
     # Cross-reference national_id with existing patients (scoped) and donor portal.
     existing_patient_id = None
+    existing_at_other_hospital = False
     is_pre_registered_donor = False
     organs_pledged = []
     nid = demographics["national_id"]
     if nid:
-        qs = Patient.objects.filter(national_id=nid)
-        if request.user.role != "MOH":
-            qs = qs.filter(hospital=request.user.hospital) if request.user.hospital_id else qs.none()
-        existing = qs.first()
-        if existing:
-            existing_patient_id = existing.id
+        # Round 3 fix: do an UNSCOPED lookup so we can warn the caller about
+        # duplicates that live at another hospital. Without this, the caller
+        # would proceed to POST /patients/ and crash with IntegrityError on
+        # the unique national_id constraint.
+        existing_any = Patient.objects.filter(national_id=nid).first()
+        if existing_any:
+            same_hospital = (
+                request.user.role == "MOH"
+                or (request.user.hospital_id and existing_any.hospital_id == request.user.hospital_id)
+            )
+            if same_hospital:
+                existing_patient_id = existing_any.id
+            else:
+                existing_at_other_hospital = True
         try:
             from apps.portal.models import DonorRegistration
             reg = DonorRegistration.objects.filter(national_id=nid).order_by("-id").first()
@@ -505,6 +514,7 @@ def import_patient_file_view(request):
         "labs": labs,
         "medical_alerts": medical_alerts,
         "existing_patient_id": existing_patient_id,
+        "existing_at_other_hospital": existing_at_other_hospital,
         "is_pre_registered_donor": is_pre_registered_donor,
         "organs_pledged": organs_pledged,
         "filename": getattr(f, "name", ""),

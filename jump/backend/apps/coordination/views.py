@@ -393,6 +393,12 @@ class BrainDeathConfirmationViewSet(viewsets.ModelViewSet):
         return patient
 
     def perform_create(self, serializer):
+        # Round 3: only clinical roles may create a brain-death record.
+        WRITE_ROLES = {"DOCTOR", "HOSPITAL_COORDINATOR", "NEUROLOGIST", "MOH"}
+        if self.request.user.role not in WRITE_ROLES:
+            raise PermissionDenied(
+                "Only doctors, coordinators, neurologists or MoH may create brain-death records."
+            )
         patient_id = self.request.data.get("patient")
         patient = self._scope_patient_or_403(patient_id)
         bd = serializer.save(certifying_hospital=patient.hospital)
@@ -402,16 +408,23 @@ class BrainDeathConfirmationViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         # Round 3: enforce the assessment lock. If the patient's
         # brain_death_assessment_locked flag is true, only the two assigned
-        # neurologists may PATCH the record.
+        # neurologists may PATCH the record. If unlocked, only the clinical
+        # roles that own this workflow may write — nurses and lab techs may
+        # read but never edit a brain-death record.
         original = serializer.instance
         patient = original.patient
         user = self.request.user
+        WRITE_ROLES = {"DOCTOR", "HOSPITAL_COORDINATOR", "NEUROLOGIST", "MOH"}
+        if user.role not in WRITE_ROLES:
+            raise PermissionDenied(
+                "Only doctors, coordinators, neurologists or MoH may modify brain-death records."
+            )
         if patient.brain_death_assessment_locked:
             allowed_ids = {
                 patient.assigned_neurologist_1_id,
                 patient.assigned_neurologist_2_id,
             }
-            if user.id not in allowed_ids:
+            if user.id not in allowed_ids and user.role != "MOH":
                 raise PermissionDenied(
                     "This brain-death assessment is locked to the two assigned neurologists."
                 )
