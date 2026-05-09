@@ -1,12 +1,10 @@
 import { Icon } from "./Icons";
 import { useAuth } from "../lib/auth";
-import { useT } from "../lib/i18n";
 import { Badge } from "./UI";
 import { NotificationsBell } from "./NotificationsBell";
 
 export function Topbar() {
   const { user } = useAuth();
-  const { lang, setLang } = useT();
 
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-bg/70 backdrop-blur">
@@ -23,14 +21,6 @@ export function Topbar() {
         </div>
         <div className="flex items-center gap-2">
           {user && <NotificationsBell />}
-          <button
-            onClick={() => setLang(lang === "en" ? "ar" : "en")}
-            title="Toggle language"
-            className="inline-flex items-center gap-2 rounded-xl border border-border px-3 py-1.5 text-sm hover:bg-elevated"
-          >
-            <Icon.Globe />
-            <span className="mono">{lang.toUpperCase()}</span>
-          </button>
         </div>
       </div>
     </header>

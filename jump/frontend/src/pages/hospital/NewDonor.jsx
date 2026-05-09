@@ -4,7 +4,6 @@ import { api } from "../../lib/api";
 import { Card, Button, PageHeader, Badge } from "../../components/UI";
 import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
-import { enNameKeyDown, validateEnglishName } from "../../lib/validate";
 
 const ORGANS = ["heart", "liver", "kidney", "lungs", "pancreas", "cornea"];
 const LIVING_ORGANS = ["kidney", "liver"];
@@ -239,7 +238,7 @@ function LivingDonorWizard({ onBack }) {
   const [form, setForm] = useState({
     donor_patient: "",
     kind: "directed",
-    intended_recipient: "",
+    intended_recipient_name: "",
     relationship_to_recipient: "",
     organs_offered: ["kidney"],
     notes: "",
@@ -263,10 +262,9 @@ function LivingDonorWizard({ onBack }) {
         kind: form.kind,
         organs_offered: form.organs_offered,
         relationship_to_recipient: form.relationship_to_recipient,
+        intended_recipient_name:
+          form.kind === "directed" ? form.intended_recipient_name : "",
       };
-      if (form.kind === "directed" && form.intended_recipient) {
-        payload.intended_recipient = Number(form.intended_recipient);
-      }
       await api.post("/coordination/living-donors/", payload);
       nav("/app/donors");
     } catch (e) {
@@ -279,7 +277,7 @@ function LivingDonorWizard({ onBack }) {
 
   const canNext = (() => {
     if (step === 0) return !!form.donor_patient;
-    if (step === 1) return form.kind === "altruistic" || (!!form.intended_recipient && !!form.relationship_to_recipient);
+    if (step === 1) return form.kind === "altruistic" || (!!form.intended_recipient_name.trim() && !!form.relationship_to_recipient.trim());
     if (step === 2) return form.organs_offered.length > 0;
     return true;
   })();
@@ -327,25 +325,26 @@ function LivingDonorWizard({ onBack }) {
             {form.kind === "directed" && (
               <>
                 <div>
-                  <label>{t("living_recipient")}</label>
-                  <select value={form.intended_recipient} onChange={(e) => setForm({ ...form, intended_recipient: e.target.value })}>
-                    <option value="">— {t("living_select_recipient")} —</option>
-                    {patients.filter((p) => String(p.id) !== String(form.donor_patient)).map((p) => (
-                      <option key={p.id} value={p.id}>{p.full_name_en} · {p.national_id}</option>
-                    ))}
-                  </select>
+                  <label>Intended recipient — full name (if known)</label>
+                  <input
+                    type="text"
+                    value={form.intended_recipient_name}
+                    onChange={(e) => setForm({ ...form, intended_recipient_name: e.target.value })}
+                    placeholder="e.g. Mohammad Al-Khalidi"
+                  />
+                  <p className="text-xs text-muted mt-1">
+                    If the recipient is already registered in JUMP, their file will be linked
+                    by the MoH coordinator after approval.
+                  </p>
                 </div>
                 <div>
-                  <label>{t("living_relationship")}</label>
+                  <label>Relationship to recipient</label>
                   <input
+                    type="text"
                     value={form.relationship_to_recipient}
-                    onKeyDown={enNameKeyDown}
                     onChange={(e) => setForm({ ...form, relationship_to_recipient: e.target.value })}
-                    placeholder="e.g. Spouse, Sibling, Parent"
+                    placeholder="e.g. Sibling, Spouse, Parent"
                   />
-                  {form.relationship_to_recipient && validateEnglishName(form.relationship_to_recipient) && (
-                    <p className="text-xs text-[var(--color-danger)] mt-1">{validateEnglishName(form.relationship_to_recipient)}</p>
-                  )}
                 </div>
               </>
             )}
@@ -388,8 +387,8 @@ function LivingDonorWizard({ onBack }) {
               <p><span className="text-muted">{t("living_kind")}:</span> {form.kind}</p>
               {form.kind === "directed" && (
                 <>
-                  <p><span className="text-muted">{t("living_recipient")}:</span> {patients.find((p) => String(p.id) === String(form.intended_recipient))?.full_name_en || "—"}</p>
-                  <p><span className="text-muted">{t("living_relationship")}:</span> {form.relationship_to_recipient || "—"}</p>
+                  <p><span className="text-muted">Intended recipient:</span> {form.intended_recipient_name || "—"}</p>
+                  <p><span className="text-muted">Relationship:</span> {form.relationship_to_recipient || "—"}</p>
                 </>
               )}
               <p><span className="text-muted">Organs:</span> {form.organs_offered.join(", ")}</p>

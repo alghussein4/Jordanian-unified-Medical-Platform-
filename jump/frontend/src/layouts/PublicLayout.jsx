@@ -3,7 +3,7 @@ import { Icon } from "../components/Icons";
 import { useT } from "../lib/i18n";
 
 export function PublicLayout() {
-  const { t, lang, setLang } = useT();
+  const { t } = useT();
   return (
     <div className="min-h-screen bg-bg text-text">
       <header className="border-b border-border bg-bg/70 backdrop-blur sticky top-0 z-30">
@@ -20,7 +20,6 @@ export function PublicLayout() {
             <Link className="hidden md:inline text-sm hover:text-[var(--color-primary)] mx-2" to="/">
               {t("login_btn")}
             </Link>
-            <button onClick={() => setLang(lang === "en" ? "ar" : "en")} className="rounded-xl border border-border px-2 py-1 mono text-xs hover:bg-elevated">{lang.toUpperCase()}</button>
           </nav>
         </div>
       </header>

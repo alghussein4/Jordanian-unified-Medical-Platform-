@@ -186,16 +186,6 @@ export default function Landing() {
 
         {/* Right — sign-in form */}
         <div className="relative flex flex-col bg-surface border-l border-border">
-          <div className="flex items-center justify-end gap-2 p-4">
-            <button
-              onClick={() => setLang(lang === "en" ? "ar" : "en")}
-              className="rounded-xl border border-border px-2.5 py-1.5 mono text-xs hover:bg-elevated"
-              aria-label="toggle language"
-            >
-              {lang.toUpperCase()}
-            </button>
-          </div>
-
           <div className="flex-1 flex items-center justify-center px-6 pb-10">
             <form onSubmit={submit} className="w-full max-w-md">
               <h2 className="display text-2xl md:text-3xl font-bold flex items-center gap-2">

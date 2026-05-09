@@ -102,12 +102,6 @@ select {
   background-position: right 12px center !important;
   padding-right: 36px !important;
 }
-html[dir="rtl"] select {
-  background-position: left 12px center !important;
-  padding-right: 0.875rem !important;
-  padding-left: 36px !important;
-}
-
 input::placeholder,
 textarea::placeholder {
   color: var(--text-dim);

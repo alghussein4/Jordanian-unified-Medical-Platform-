@@ -216,6 +216,13 @@ class LivingDonorApplication(models.Model):
         null=True, blank=True,
         related_name="directed_donor_applications",
     )
+    # Round 4 Patch A: directed living donors and their intended recipient may
+    # not yet exist in JUMP as Patient records, so we accept free-text here.
+    # The MoH coordinator can link a Patient FK after approval if/when one is
+    # registered. This field is the canonical recipient name on the form;
+    # `intended_recipient` (FK) is now optional and used only when the
+    # recipient is already in the system.
+    intended_recipient_name = models.CharField(max_length=200, blank=True, default="")
     relationship_to_recipient = models.CharField(max_length=64, blank=True, default="")
     organs_offered = models.JSONField(default=list)
     status = models.CharField(

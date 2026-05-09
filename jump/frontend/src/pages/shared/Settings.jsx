@@ -3,7 +3,7 @@ import { useT } from "../../lib/i18n";
 import { useAuth } from "../../lib/auth";
 
 export default function Settings() {
-  const { t, lang, setLang } = useT();
+  const { t } = useT();
   const { user } = useAuth();
 
   return (
@@ -21,14 +21,6 @@ export default function Settings() {
               <li><span className="text-muted">Hospital:</span> {user.hospital.name_en}</li>
             )}
           </ul>
-        </Card>
-
-        <Card>
-          <h2 className="display text-lg font-semibold mb-3">{t("settings_lang")}</h2>
-          <div className="flex gap-2">
-            <button onClick={() => setLang("en")} className={`flex-1 rounded-xl border px-4 py-3 text-sm ${lang === "en" ? "border-[var(--color-primary)] bg-[color-mix(in_oklch,var(--color-primary)_18%,var(--color-surface))] text-[var(--color-primary)]" : "border-border"}`}>{t("english")}</button>
-            <button onClick={() => setLang("ar")} className={`flex-1 rounded-xl border px-4 py-3 text-sm ${lang === "ar" ? "border-[var(--color-primary)] bg-[color-mix(in_oklch,var(--color-primary)_18%,var(--color-surface))] text-[var(--color-primary)]" : "border-border"}`}>{t("arabic")}</button>
-          </div>
         </Card>
       </div>
     </div>

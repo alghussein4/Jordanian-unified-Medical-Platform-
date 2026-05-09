@@ -208,6 +208,7 @@ class LivingDonorApplicationSerializer(serializers.ModelSerializer):
             "kind_label",
             "intended_recipient",
             "intended_recipient_detail",
+            "intended_recipient_name",
             "relationship_to_recipient",
             "organs_offered",
             "status",

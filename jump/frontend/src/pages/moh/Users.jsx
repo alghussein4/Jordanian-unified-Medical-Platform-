@@ -36,6 +36,19 @@ const ROLE_TONE = {
   PATIENT: "muted",
 };
 
+function suggestEmail(fullName) {
+  // "Dr. Ahmad Al-Nabulsi" → "ahmad.al-nabulsi@jump.jo" → "ahmad.alnabulsi@jump.jo"
+  const local = fullName
+    .toLowerCase()
+    .replace(/^(dr\.?|nurse|eng\.?|prof\.?)\s+/i, "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(".")
+    .replace(/[^a-z0-9.]/g, "");
+  return local ? `${local}@jump.jo` : "";
+}
+
 const EMPTY_FORM = {
   full_name: "",
   email: "",
@@ -57,6 +70,7 @@ export default function Users() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
+  const [emailErr, setEmailErr] = useState("");
   const [generated, setGenerated] = useState(null);
 
   async function refresh() {
@@ -93,6 +107,7 @@ export default function Users() {
   function resetForm() {
     setForm(EMPTY_FORM);
     setErr("");
+    setEmailErr("");
     setGenerated(null);
   }
 
@@ -110,6 +125,7 @@ export default function Users() {
     e.preventDefault();
     setSaving(true);
     setErr("");
+    setEmailErr("");
     setGenerated(null);
     try {
       const payload = {
@@ -135,11 +151,22 @@ export default function Users() {
       }
     } catch (ex) {
       const data = ex?.response?.data;
-      setErr(
-        typeof data === "string"
-          ? data
-          : data?.detail || JSON.stringify(data || { error: ex?.message }),
-      );
+      // Detect duplicate-email errors and surface them inline under the email field.
+      const emailField = data && typeof data === "object" ? data.email : null;
+      if (Array.isArray(emailField) && emailField.length) {
+        const msg = String(emailField[0]).toLowerCase();
+        setEmailErr(
+          msg.includes("exist") || msg.includes("unique") || msg.includes("already")
+            ? "This email is already registered in JUMP."
+            : String(emailField[0]),
+        );
+      } else {
+        setErr(
+          typeof data === "string"
+            ? data
+            : data?.detail || JSON.stringify(data || { error: ex?.message }),
+        );
+      }
     } finally {
       setSaving(false);
     }
@@ -233,7 +260,19 @@ export default function Users() {
               <label>{t("users_full_name")}</label>
               <input
                 value={form.full_name}
-                onChange={(e) => setForm({ ...form, full_name: e.target.value })}
+                onChange={(e) => {
+                  const name = e.target.value;
+                  setForm((f) => ({
+                    ...f,
+                    full_name: name,
+                    // Only auto-fill the email when the user hasn't customised it.
+                    email:
+                      !f.email || f.email === suggestEmail(f.full_name)
+                        ? suggestEmail(name)
+                        : f.email,
+                  }));
+                  setEmailErr("");
+                }}
                 required
               />
             </div>
@@ -242,9 +281,17 @@ export default function Users() {
               <input
                 type="email"
                 value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                onChange={(e) => { setForm({ ...form, email: e.target.value }); setEmailErr(""); }}
                 required
               />
+              {emailErr ? (
+                <p className="text-xs text-[var(--color-danger)] mt-1">{emailErr}</p>
+              ) : (
+                <p className="text-xs text-muted mt-1">
+                  Suggested from name. Edit if needed. The @jump.jo mailbox must be created
+                  separately in GoDaddy.
+                </p>
+              )}
             </div>
             <div>
               <label>{t("users_role")}</label>

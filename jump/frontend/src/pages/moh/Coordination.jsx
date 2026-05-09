@@ -161,6 +161,9 @@ function LivingDonorCard({ a, decide, working, compact = false }) {
              : "info";
   const donor = a.donor_patient_detail || {};
   const recipient = a.intended_recipient_detail;
+  // Round 4 Patch A: directed donors may name a recipient that's not yet a
+  // Patient record, so fall back to the free-text intended_recipient_name.
+  const recipientName = recipient?.full_name_en || a.intended_recipient_name || "";
   const total = a.workup_total ?? (a.workup_items || []).length;
   const completed = a.workup_completed ?? (a.workup_items || []).filter((w) => w.status === "completed").length;
   return (
@@ -173,8 +176,8 @@ function LivingDonorCard({ a, decide, working, compact = false }) {
         </div>
         <Badge tone={tone}>{(a.status_label || a.status).replace(/_/g, " ")}</Badge>
       </div>
-      {recipient && (
-        <p className="text-sm mt-3"><span className="text-muted">Recipient:</span> {recipient.full_name_en} {a.relationship_to_recipient ? `(${a.relationship_to_recipient})` : ""}</p>
+      {recipientName && (
+        <p className="text-sm mt-3"><span className="text-muted">Recipient:</span> {recipientName} {a.relationship_to_recipient ? `(${a.relationship_to_recipient})` : ""}{!recipient && a.intended_recipient_name ? <span className="text-xs text-muted ml-1">(not yet linked)</span> : ""}</p>
       )}
       {!compact && (
         <p className="text-sm text-muted mt-2">Workup: <b className="text-text">{completed}/{total}</b> completed</p>
