@@ -28,7 +28,8 @@ export function Sidebar() {
   const { t } = useT();
 
   const isMoh = user?.role === "MOH";
-  const isStaff = user?.role === "DOCTOR" || user?.role === "LAB_TECH";
+  const HOSPITAL_STAFF_ROLES = ["DOCTOR", "LAB_TECH", "NURSE", "RADIOLOGIST", "HOSPITAL_COORDINATOR"];
+  const isStaff = HOSPITAL_STAFF_ROLES.includes(user?.role);
 
   return (
     <aside className="hidden md:flex md:flex-col md:w-64 md:shrink-0 border-r border-border bg-surface">

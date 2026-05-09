@@ -1,0 +1,193 @@
+"""Round-2 idempotent demo seed.
+
+Adds the new staff roles, MoH multi-hospital assignment, two living-donor
+applications (one in workup, one awaiting MoH decision), one brain-death
+confirmation in progress, and a handful of notification log rows so the bell
+shows real history. Safe to re-run; existing rows are reused or updated.
+"""
+from __future__ import annotations
+
+from datetime import timedelta
+
+from django.core.management.base import BaseCommand
+from django.db import transaction
+from django.utils import timezone
+
+from apps.accounts.models import Hospital, MohHospitalAssignment, User
+from apps.coordination.models import (
+    BrainDeathConfirmation,
+    LivingDonorApplication,
+    LivingDonorWorkup,
+)
+from apps.notifications.models import NotificationLog
+from apps.patients.models import Patient
+
+DEMO_PASSWORD = "JumpDemo!2026"
+
+NEW_STAFF = [
+    ("nurse@jump.jo",        "Nurse Layla Mansour",         "NURSE"),
+    ("coordinator@jump.jo",  "Coordinator Khaled Awad",     "HOSPITAL_COORDINATOR"),
+    ("radiologist@jump.jo",  "Dr. Hala Khasawneh (Rad.)",   "RADIOLOGIST"),
+]
+
+
+def _khmc():
+    return (
+        Hospital.objects.filter(name_en__icontains="King Hussein Medical Center").first()
+        or Hospital.objects.first()
+    )
+
+
+def _juh():
+    return Hospital.objects.filter(name_en__icontains="Jordan University Hospital").first()
+
+
+def _moh_user():
+    return User.objects.filter(role="MOH").order_by("id").first()
+
+
+def _doctor():
+    return User.objects.filter(role="DOCTOR").order_by("id").first()
+
+
+class Command(BaseCommand):
+    help = "Seed Round-2 demo data (idempotent)."
+
+    @transaction.atomic
+    def handle(self, *args, **opts):
+        khmc = _khmc()
+        if not khmc:
+            self.stderr.write("No hospitals seeded — run seed_hospitals first.")
+            return
+
+        # ── 1) Three new hospital-staff users at KHMC ─────────────────────
+        for email, name, role in NEW_STAFF:
+            user, created = User.objects.get_or_create(
+                email=email,
+                defaults={"full_name": name, "role": role, "hospital": khmc, "is_active": True},
+            )
+            if not created:
+                user.full_name = name
+                user.role = role
+                user.hospital = khmc
+                user.is_active = True
+            user.set_password(DEMO_PASSWORD)
+            user.save()
+            self.stdout.write(f"  user {'+' if created else '~'} {email} ({role})")
+
+        # ── 2) MoH multi-hospital assignment ──────────────────────────────
+        moh = _moh_user()
+        juh = _juh()
+        if moh and juh:
+            for h, primary in ((khmc, True), (juh, False)):
+                obj, created = MohHospitalAssignment.objects.get_or_create(
+                    moh_user=moh, hospital=h, defaults={"is_primary": primary},
+                )
+                if not created and obj.is_primary != primary:
+                    obj.is_primary = primary
+                    obj.save(update_fields=["is_primary"])
+                self.stdout.write(f"  moh-assign {'+' if created else '~'} {moh.email} → {h.name_en[:40]}")
+        else:
+            self.stdout.write("  moh-assign  skipped (no MoH user or JUH)")
+
+        # ── 3) Two living-donor applications ──────────────────────────────
+        doctor = _doctor()
+        patients = list(
+            Patient.objects.filter(hospital=khmc).order_by("id")[:4]
+        ) or list(Patient.objects.order_by("id")[:4])
+        if len(patients) >= 2:
+            self._seed_living_donor(
+                donor=patients[0], recipient=patients[1], doctor=doctor, hospital=khmc,
+                kind="directed", relationship="Sibling",
+                organs=["kidney"], status="workup_in_progress",
+                workup_completed=2, workup_total=4,
+            )
+            recipient = patients[2] if len(patients) >= 3 else patients[1]
+            self._seed_living_donor(
+                donor=patients[-1], recipient=recipient, doctor=doctor, hospital=khmc,
+                kind="directed", relationship="Spouse",
+                organs=["kidney"], status="submitted_to_moh",
+                workup_completed=4, workup_total=4,
+            )
+        else:
+            self.stdout.write("  living-donor  skipped (need ≥2 patients)")
+
+        # ── 4) One in-progress brain-death confirmation ───────────────────
+        bd_patient = next((p for p in patients if not hasattr(p, "brain_death")), None)
+        if bd_patient:
+            bd, created = BrainDeathConfirmation.objects.get_or_create(
+                patient=bd_patient,
+                defaults={
+                    "gcs_score": 3,
+                    "apnea_test_result": "pass",
+                    "confirmed_by_neurologist_1": doctor,
+                    "confirmed_at_1": timezone.now() - timedelta(hours=2),
+                    "certifying_hospital": khmc,
+                },
+            )
+            self.stdout.write(f"  brain-death {'+' if created else '~'} patient#{bd_patient.id}")
+            if bd_patient.donor_status in ("not_donor", ""):
+                bd_patient.donor_status = "brain_death_suspected"
+                bd_patient.save(update_fields=["donor_status"])
+        else:
+            self.stdout.write("  brain-death  skipped (no eligible patient)")
+
+        # ── 5) Five sample notifications for the bell ─────────────────────
+        if doctor:
+            samples = [
+                ("lab_result_uploaded",       "Lab result uploaded for Patient #" + str(patients[0].id) if patients else "Lab result uploaded", "Creatinine 1.4 mg/dL — within range."),
+                ("imaging_result_uploaded",   "Imaging result uploaded",                "Chest X-ray report attached to patient file."),
+                ("cold_ischemia_warning_50pct","Cold ischemia at 50%",                  "Match #1 has crossed the 50% cold-ischemia threshold."),
+                ("patient_file_generated",    "Patient file AI-generated",              "AI patient file created with 7 records and 3 alerts."),
+                ("new_donor_registered_portal","New donor registered via portal",       "A citizen registered as an organ donor via the public portal."),
+            ]
+            for ev, subj, body in samples:
+                NotificationLog.objects.get_or_create(
+                    trigger_event=ev,
+                    recipient_user=doctor,
+                    subject=subj,
+                    defaults={
+                        "recipient_email": doctor.email,
+                        "body_text": body,
+                        "status": "logged",
+                    },
+                )
+            self.stdout.write(f"  notifications  ensured 5 samples for {doctor.email}")
+
+        self.stdout.write(self.style.SUCCESS("Round-2 demo seed complete."))
+
+    # ------------------------------------------------------------------
+    def _seed_living_donor(self, *, donor, recipient, doctor, hospital,
+                           kind, relationship, organs, status,
+                           workup_completed, workup_total):
+        app, created = LivingDonorApplication.objects.get_or_create(
+            donor_patient=donor,
+            intended_recipient=recipient,
+            defaults={
+                "kind": kind,
+                "relationship_to_recipient": relationship,
+                "organs_offered": organs,
+                "status": status,
+                "submitted_by": doctor,
+            },
+        )
+        if not created:
+            app.kind = kind
+            app.relationship_to_recipient = relationship
+            app.organs_offered = organs
+            app.status = status
+            app.save()
+        # Workup items
+        types = ["blood_typing", "hla", "creatinine", "ct_abdomen"][:workup_total]
+        for i, t in enumerate(types):
+            wkup, _ = LivingDonorWorkup.objects.get_or_create(
+                application=app, test_type=t,
+                defaults={
+                    "result_summary": "Within normal limits." if i < workup_completed else "",
+                    "performed_by": doctor,
+                    "status": "completed" if i < workup_completed else "pending",
+                },
+            )
+        self.stdout.write(
+            f"  living-donor {'+' if created else '~'} app#{app.id} donor#{donor.id} → recipient#{recipient.id} ({status})"
+        )

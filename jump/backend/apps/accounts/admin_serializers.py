@@ -4,7 +4,7 @@ import string
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 
-from .models import Hospital, ROLE_CHOICES, User
+from .models import HOSPITAL_STAFF_ROLES, Hospital, ROLE_CHOICES, User
 from .serializers import HospitalSerializer
 
 
@@ -73,13 +73,13 @@ class UserAdminCreateSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         role = attrs.get("role")
         hospital = attrs.get("hospital")
-        if role in ("DOCTOR", "LAB_TECH") and not hospital:
+        # Every hospital-staff role must be associated with a hospital.
+        if role in HOSPITAL_STAFF_ROLES and not hospital:
             raise serializers.ValidationError(
-                {"hospital_id": "Hospital is required for DOCTOR and LAB_TECH accounts."}
+                {"hospital_id": "Hospital is required for hospital-staff accounts."}
             )
         password = attrs.get("password")
         if password:
-            # Run Django's standard password validators when a password is supplied.
             validate_password(password)
         return attrs
 
@@ -111,14 +111,13 @@ class UserAdminUpdateSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
-        # Determine effective role + hospital for the cross-field rule.
         role = attrs.get("role", self.instance.role if self.instance else None)
         if "hospital" in attrs:
             hospital = attrs["hospital"]
         else:
             hospital = self.instance.hospital if self.instance else None
-        if role in ("DOCTOR", "LAB_TECH") and not hospital:
+        if role in HOSPITAL_STAFF_ROLES and not hospital:
             raise serializers.ValidationError(
-                {"hospital_id": "Hospital is required for DOCTOR and LAB_TECH accounts."}
+                {"hospital_id": "Hospital is required for hospital-staff accounts."}
             )
         return attrs

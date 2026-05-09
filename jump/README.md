@@ -72,7 +72,15 @@ Every account uses the password `JumpDemo!2026`.
 |---|---|---|
 | `doctor@jump.jo` | DOCTOR | Hospital dashboard |
 | `lab@jump.jo` | LAB_TECH | Hospital dashboard |
+| `nurse@jump.jo` | NURSE | Hospital workspace |
+| `coordinator@jump.jo` | HOSPITAL_COORDINATOR | Hospital workspace |
+| `radiologist@jump.jo` | RADIOLOGIST | Hospital workspace |
 | `moh@jump.jo` | MOH | Coordination console |
+
+After `migrate`, run `python manage.py seed_hospitals && python manage.py seed_round2_demo`
+to create the 12 verified hospitals plus the new Round-2 demo entities
+(extra staff users, two living-donor applications, one in-progress brain-death
+record, and five sample notifications for the topbar bell).
 
 ---
 

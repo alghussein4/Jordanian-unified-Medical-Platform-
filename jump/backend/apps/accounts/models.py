@@ -1,12 +1,38 @@
+from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.db import models
+
+
+SECTOR_CHOICES = (
+    ("military", "Military"),
+    ("public", "Public (MoH)"),
+    ("university", "University"),
+    ("private", "Private"),
+    ("independent", "Independent"),
+)
+
+# Allowed entries inside Hospital.organs_authorized JSON list
+SUPPORTED_ORGANS = (
+    "kidney", "liver", "heart", "lungs", "cornea", "bone_marrow",
+)
 
 
 class Hospital(models.Model):
     name_en = models.CharField(max_length=200)
     name_ar = models.CharField(max_length=200, blank=True, default="")
     governorate = models.CharField(max_length=64)
+    city = models.CharField(max_length=100, default="", blank=True)
+    sector = models.CharField(
+        max_length=20, choices=SECTOR_CHOICES, default="public"
+    )
     is_transplant_authorized = models.BooleanField(default=False)
+    organs_authorized = models.JSONField(default=list, blank=True)
+    # Jordan's heart program is currently dormant — must remain False until
+    # an MoH admin explicitly turns it on.
+    heart_program_active = models.BooleanField(default=False)
+    # True = data sourced from a secondary reference and must be confirmed
+    # with the hospital before going to production.
+    needs_verification = models.BooleanField(default=False)
     lat = models.FloatField(default=0.0)
     lng = models.FloatField(default=0.0)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -34,16 +60,26 @@ class UserManager(BaseUserManager):
 
 ROLE_CHOICES = (
     ("DOCTOR", "Doctor"),
-    ("LAB_TECH", "Lab Tech"),
-    ("MOH", "Ministry of Health"),
+    ("LAB_TECH", "Lab Technician"),
+    ("NURSE", "Nurse"),
+    ("RADIOLOGIST", "Radiologist"),
+    ("HOSPITAL_COORDINATOR", "Hospital Transplant Coordinator"),
+    ("MOH", "Ministry of Health Coordinator"),
     ("PATIENT", "Patient"),
 )
+
+# Hospital-staff roles that must be associated with a Hospital at creation
+# time and are subject to hospital scoping in querysets.
+HOSPITAL_STAFF_ROLES = {
+    "DOCTOR", "LAB_TECH", "NURSE", "RADIOLOGIST", "HOSPITAL_COORDINATOR",
+}
 
 
 class User(AbstractBaseUser, PermissionsMixin):
     email = models.EmailField(unique=True)
     full_name = models.CharField(max_length=200)
-    role = models.CharField(max_length=16, choices=ROLE_CHOICES, default="DOCTOR")
+    # max_length 32 accommodates HOSPITAL_COORDINATOR (20 chars) + headroom.
+    role = models.CharField(max_length=32, choices=ROLE_CHOICES, default="DOCTOR")
     hospital = models.ForeignKey(
         Hospital, on_delete=models.SET_NULL, null=True, blank=True, related_name="staff"
     )
@@ -59,3 +95,27 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self):
         return self.email
+
+
+class MohHospitalAssignment(models.Model):
+    """One MoH coordinator can oversee multiple hospitals; one hospital can
+    have multiple coordinators (primary + backup)."""
+
+    moh_user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        limit_choices_to={"role": "MOH"},
+        related_name="hospital_assignments",
+    )
+    hospital = models.ForeignKey(
+        Hospital, on_delete=models.CASCADE, related_name="moh_assignments"
+    )
+    is_primary = models.BooleanField(default=True)
+    assigned_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ("moh_user", "hospital")
+        ordering = ["-is_primary", "hospital__name_en"]
+
+    def __str__(self):
+        return f"{self.moh_user.email} → {self.hospital.name_en}"

@@ -1,10 +1,47 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { api } from "../../lib/api";
 import { Card, BloodPill, Badge, PageHeader, Button, LoadingBlock } from "../../components/UI";
 import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
-import { fmtDate } from "../../lib/format";
+import { fmtDate, fmtDateTime } from "../../lib/format";
+
+const TABS = [
+  { key: "overview",   tk: "pd_tab_overview" },
+  { key: "labs",       tk: "pd_tab_labs" },
+  { key: "imaging",    tk: "pd_tab_imaging" },
+  { key: "documents",  tk: "pd_tab_documents" },
+  { key: "diagnoses",  tk: "pd_tab_diagnoses" },
+  { key: "donor",      tk: "pd_tab_donor" },
+];
+
+const verdictTone = (v) => {
+  switch (v) {
+    case "suitable":
+    case "viable":
+      return "success";
+    case "caution":
+    case "marginal":
+      return "warning";
+    case "not_suitable":
+      return "danger";
+    default:
+      return "muted";
+  }
+};
+
+const DONOR_STATUS_TONE = {
+  not_donor: "muted",
+  pre_registered_donor: "info",
+  living_donor_candidate: "info",
+  in_workup: "warning",
+  awaiting_moh_approval: "warning",
+  approved_donor: "success",
+  brain_death_suspected: "warning",
+  brain_death_confirmed: "danger",
+  recovery_complete: "success",
+  withdrawn: "muted",
+};
 
 export default function PatientDetail() {
   const { id } = useParams();
@@ -12,28 +49,66 @@ export default function PatientDetail() {
   const [patient, setPatient] = useState(null);
   const [docs, setDocs] = useState([]);
   const [viability, setViability] = useState([]);
+  const [history, setHistory] = useState([]);
+  const [brainDeath, setBrainDeath] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [tab, setTab] = useState("overview");
+  const [genResult, setGenResult] = useState(null);
+  const [generating, setGenerating] = useState(false);
+  const [genErr, setGenErr] = useState("");
+  const fileRef = useRef(null);
 
-  useEffect(() => {
-    let alive = true;
+  async function refresh() {
     setLoading(true);
-    Promise.all([
-      api.get(`/patients/${id}/`),
-      api.get("/records/documents/"),
-      api.get(`/records/viability/${id}`),
-    ])
-      .then(([p, d, v]) => {
-        if (!alive) return;
-        setPatient(p.data);
-        const list = Array.isArray(d.data) ? d.data : d.data.results || [];
-        setDocs(list.filter((x) => x.patient === Number(id) || x.patient_id === Number(id)));
-        setViability(Array.isArray(v.data) ? v.data : []);
-      })
-      .catch((e) => alive && setError(e?.response?.status === 404 ? "not_found" : "error"))
-      .finally(() => alive && setLoading(false));
-    return () => { alive = false; };
-  }, [id]);
+    try {
+      const [p, d, v, h] = await Promise.all([
+        api.get(`/patients/${id}/`),
+        api.get("/records/documents/"),
+        api.get(`/records/viability/${id}`).catch(() => ({ data: [] })),
+        api.get(`/patients/${id}/history/`).catch(() => ({ data: [] })),
+      ]);
+      setPatient(p.data);
+      const list = Array.isArray(d.data) ? d.data : d.data.results || [];
+      setDocs(list.filter((x) => x.patient === Number(id) || x.patient_id === Number(id)));
+      setViability(Array.isArray(v.data) ? v.data : []);
+      setHistory(Array.isArray(h.data) ? h.data : h.data.results || []);
+      try {
+        const bd = await api.get(`/coordination/brain-death/by-patient/${id}/`);
+        setBrainDeath(bd.data);
+      } catch {
+        setBrainDeath(null);
+      }
+    } catch (e) {
+      setError(e?.response?.status === 404 ? "not_found" : "error");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { refresh(); /* eslint-disable-next-line */ }, [id]);
+
+  async function generatePatientFile(files) {
+    if (!files || !files.length) return;
+    setGenerating(true);
+    setGenErr("");
+    setGenResult(null);
+    try {
+      const fd = new FormData();
+      fd.append("patient_id", id);
+      Array.from(files).forEach((f) => fd.append("files", f));
+      const { data } = await api.post("/records/patient-file/generate/", fd, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setGenResult(data);
+      await refresh();
+    } catch (e) {
+      setGenErr(e?.response?.data?.detail || t("pd_gen_err"));
+    } finally {
+      setGenerating(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  }
 
   if (loading) return <div className="p-6"><LoadingBlock /></div>;
   if (error) {
@@ -48,17 +123,14 @@ export default function PatientDetail() {
   }
   if (!patient) return null;
 
-  const verdictTone = (v) => {
-    switch (v) {
-      case "suitable":     return "success";
-      case "caution":      return "warning";
-      case "not_suitable": return "danger";
-      case "viable":       return "success";
-      case "marginal":     return "warning";
-      default:             return "muted";
-    }
-  };
-  const verdictLabel = (v) => (v ? v.replace(/_/g, " ") : "—");
+  const docKind = (d) => (d.kind || d.document_type || "").toLowerCase();
+  const isLab = (d) => /lab|cbc|chemistry|panel|result/.test(docKind(d));
+  const isImaging = (d) => /imag|ct|mri|x[-_ ]?ray|ultrasound|us|radio/.test(docKind(d));
+  const labDocs = docs.filter(isLab);
+  const imagingDocs = docs.filter(isImaging);
+  const diagnoses = history.filter((h) => /diagnos/i.test(h.kind || ""));
+  const donorStatus = patient.donor_status || "not_donor";
+  const donorAlert = patient.pre_registered_donor_alert;
 
   return (
     <div>
@@ -68,12 +140,76 @@ export default function PatientDetail() {
         right={
           <div className="flex gap-2">
             <Button variant="ghost" to="/app/patients">{t("back")}</Button>
-            <Button to="/app/imaging"><Icon.Doc /> {t("nav_imaging")}</Button>
+            <Button onClick={() => fileRef.current?.click()} disabled={generating}>
+              <Icon.Brain /> {generating ? t("pd_gen_running") : t("pd_gen_btn")}
+            </Button>
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => generatePatientFile(e.target.files)}
+            />
           </div>
         }
       />
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+      {donorAlert && (
+        <Card className="mb-4 border-[color-mix(in_oklch,var(--color-success)_45%,transparent)]">
+          <div className="flex items-start gap-3">
+            <span className="rounded-xl p-2 bg-[color-mix(in_oklch,var(--color-success)_18%,var(--color-surface))] text-[var(--color-success)] border border-[color-mix(in_oklch,var(--color-success)_28%,transparent)]">
+              <Icon.Donor />
+            </span>
+            <div>
+              <p className="font-semibold">{t("pd_pre_reg_alert")}</p>
+              <p className="text-sm text-muted mt-0.5">
+                {t("pd_pre_reg_organs")}:{" "}
+                <span className="font-medium text-text">
+                  {(patient.organs_pledged || []).join(", ") || "—"}
+                </span>
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {genResult && (
+        <Card className="mb-4 border-[color-mix(in_oklch,var(--color-primary)_45%,transparent)]">
+          <div className="flex items-start gap-3">
+            <span className="rounded-xl p-2 bg-[color-mix(in_oklch,var(--color-primary)_18%,var(--color-surface))] text-[var(--color-primary)] border border-[color-mix(in_oklch,var(--color-primary)_28%,transparent)]">
+              <Icon.Check />
+            </span>
+            <div className="flex-1">
+              <p className="font-semibold">{t("pd_gen_done")}</p>
+              <p className="text-sm text-muted mt-0.5">
+                {t("pd_gen_records")}: <b>{genResult.records_created ?? 0}</b> ·{" "}
+                {t("pd_gen_alerts")}: <b>{(genResult.medical_alerts || []).length}</b>
+              </p>
+              {(genResult.medical_alerts || []).length > 0 && (
+                <ul className="mt-3 space-y-2">
+                  {genResult.medical_alerts.map((a, i) => (
+                    <li key={i} className="text-sm flex items-start gap-2">
+                      <Badge tone={a.severity === "high" ? "danger" : a.severity === "medium" ? "warning" : "info"}>
+                        {a.severity || "info"}
+                      </Badge>
+                      <span>{a.message || a.note || JSON.stringify(a)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <button
+                className="mt-3 text-xs text-muted hover:underline"
+                onClick={() => setGenResult(null)}
+              >
+                {t("users_dismiss")}
+              </button>
+            </div>
+          </div>
+        </Card>
+      )}
+      {genErr && <Card className="mb-4 text-sm text-[var(--color-danger)]">{genErr}</Card>}
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
         <Card padded>
           <p className="text-xs uppercase tracking-wider text-muted mb-2">National ID</p>
           <p className="mono text-sm">{patient.national_id}</p>
@@ -87,59 +223,164 @@ export default function PatientDetail() {
           </div>
         </Card>
         <Card padded>
-          <p className="text-xs uppercase tracking-wider text-muted mb-2">Governorate / History</p>
-          <div className="flex items-center gap-3">
-            <span className="text-sm">{patient.governorate}</span>
-            <Badge tone="muted">{patient.history_count} records</Badge>
-          </div>
+          <p className="text-xs uppercase tracking-wider text-muted mb-2">{t("pd_donor_status")}</p>
+          <Badge tone={DONOR_STATUS_TONE[donorStatus] || "muted"}>
+            {String(donorStatus).replace(/_/g, " ")}
+          </Badge>
         </Card>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="flex flex-wrap gap-2 mb-4">
+        {TABS.map((tb) => (
+          <button
+            key={tb.key}
+            onClick={() => setTab(tb.key)}
+            className={`rounded-full border px-4 py-2 text-sm transition ${
+              tab === tb.key
+                ? "border-[var(--color-primary)] bg-[color-mix(in_oklch,var(--color-primary)_18%,var(--color-surface))] text-[var(--color-primary)]"
+                : "border-border hover:bg-elevated"
+            }`}
+          >
+            {t(tb.tk)}
+          </button>
+        ))}
+      </div>
+
+      {tab === "overview" && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <Card padded>
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-semibold">{t("intel_viability")}</h3>
+              <Badge tone="muted">{viability.length}</Badge>
+            </div>
+            {viability.length === 0 ? (
+              <p className="text-sm text-muted">No assessments on file.</p>
+            ) : (
+              <ul className="space-y-2">
+                {viability.map((v) => (
+                  <li key={v.id} className="flex items-center justify-between border-b border-border last:border-0 pb-2">
+                    <div>
+                      <p className="text-sm font-medium capitalize">{v.organ}</p>
+                      {v.rationale && <p className="text-xs text-muted">{v.rationale}</p>}
+                    </div>
+                    <Badge tone={verdictTone(v.verdict)}>{(v.verdict || "—").replace(/_/g, " ")}</Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+          <Card padded>
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-semibold">{t("pd_history_summary")}</h3>
+              <Badge tone="muted">{history.length}</Badge>
+            </div>
+            {history.length === 0 ? (
+              <p className="text-sm text-muted">No history entries yet.</p>
+            ) : (
+              <ul className="space-y-2 max-h-64 overflow-y-auto">
+                {history.slice(0, 8).map((h) => (
+                  <li key={h.id} className="border-b border-border last:border-0 pb-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-medium">{h.title || h.kind}</p>
+                      <Badge tone="muted">{h.kind}</Badge>
+                    </div>
+                    {h.body && <p className="text-xs text-muted mt-0.5 line-clamp-2">{h.body}</p>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {tab === "labs" && <DocList docs={labDocs} emptyKey="pd_empty_labs" />}
+      {tab === "imaging" && <DocList docs={imagingDocs} emptyKey="pd_empty_imaging" />}
+      {tab === "documents" && <DocList docs={docs} emptyKey="pd_empty_docs" />}
+
+      {tab === "diagnoses" && (
         <Card padded>
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="font-semibold">{t("intel_viability")}</h3>
-            <Badge tone="muted">{viability.length}</Badge>
-          </div>
-          {viability.length === 0 ? (
-            <p className="text-sm text-muted">No assessments on file.</p>
+          {diagnoses.length === 0 ? (
+            <p className="text-sm text-muted">{t("pd_empty_dx")}</p>
           ) : (
-            <ul className="space-y-2">
-              {viability.map((v) => (
-                <li key={v.id} className="flex items-center justify-between border-b border-border last:border-0 pb-2">
-                  <div>
-                    <p className="text-sm font-medium capitalize">{v.organ}</p>
-                    {v.rationale && <p className="text-xs text-muted">{v.rationale}</p>}
-                  </div>
-                  <Badge tone={verdictTone(v.verdict)}>{verdictLabel(v.verdict)}</Badge>
+            <ul className="space-y-3">
+              {diagnoses.map((d) => (
+                <li key={d.id} className="border-b border-border last:border-0 pb-3">
+                  <p className="font-medium">{d.title || "Diagnosis"}</p>
+                  {d.body && <p className="text-sm text-muted mt-1 whitespace-pre-line">{d.body}</p>}
+                  <p className="text-xs text-muted mt-1">{fmtDateTime(d.created_at)}</p>
                 </li>
               ))}
             </ul>
           )}
         </Card>
+      )}
 
-        <Card padded>
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="font-semibold">{t("nav_records")}</h3>
-            <Badge tone="muted">{docs.length}</Badge>
-          </div>
-          {docs.length === 0 ? (
-            <p className="text-sm text-muted">No documents uploaded yet.</p>
-          ) : (
-            <ul className="space-y-2">
-              {docs.map((d) => (
-                <li key={d.id} className="flex items-center justify-between border-b border-border last:border-0 pb-2">
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium truncate">{d.original_filename || d.filename || `Document #${d.id}`}</p>
-                    <p className="text-xs text-muted">{d.kind || d.document_type || "—"} · {fmtDate(d.uploaded_at || d.created_at)}</p>
-                  </div>
-                  <Badge tone="muted">{d.status || "—"}</Badge>
+      {tab === "donor" && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <Card padded>
+            <h3 className="font-semibold mb-3">{t("pd_donor_status")}</h3>
+            <Badge tone={DONOR_STATUS_TONE[donorStatus] || "muted"}>
+              {String(donorStatus).replace(/_/g, " ")}
+            </Badge>
+            {donorAlert && (
+              <p className="text-sm mt-3 text-[var(--color-success)]">{t("pd_pre_reg_alert")}</p>
+            )}
+            {patient.organs_pledged?.length > 0 && (
+              <p className="text-sm text-muted mt-2">
+                {t("pd_pre_reg_organs")}: {patient.organs_pledged.join(", ")}
+              </p>
+            )}
+          </Card>
+          <Card padded>
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-semibold">{t("pd_brain_death")}</h3>
+              <Button size="sm" to={`/app/brain-death/${patient.id}`}>
+                {brainDeath ? t("pd_open_bd") : t("pd_start_bd")}
+              </Button>
+            </div>
+            {!brainDeath ? (
+              <p className="text-sm text-muted">{t("pd_no_bd")}</p>
+            ) : (
+              <ul className="text-sm space-y-1">
+                <li>GCS: <b>{brainDeath.gcs_score ?? "—"}</b></li>
+                <li>Apnea: <b>{brainDeath.apnea_test_result}</b></li>
+                <li>Neuro #1: {brainDeath.neurologist_1_name || "—"} {brainDeath.confirmed_at_1 ? `(${fmtDateTime(brainDeath.confirmed_at_1)})` : ""}</li>
+                <li>Neuro #2: {brainDeath.neurologist_2_name || "—"} {brainDeath.confirmed_at_2 ? `(${fmtDateTime(brainDeath.confirmed_at_2)})` : ""}</li>
+                <li>Declaration: {brainDeath.time_of_declaration ? fmtDateTime(brainDeath.time_of_declaration) : "—"}</li>
+                <li className="pt-2">
+                  <Badge tone={brainDeath.is_complete ? "success" : "warning"}>
+                    {brainDeath.is_complete ? t("pd_bd_complete") : t("pd_bd_pending")}
+                  </Badge>
                 </li>
-              ))}
-            </ul>
-          )}
-        </Card>
-      </div>
+              </ul>
+            )}
+          </Card>
+        </div>
+      )}
     </div>
+  );
+}
+
+function DocList({ docs, emptyKey }) {
+  const { t } = useT();
+  if (docs.length === 0) return <Card padded><p className="text-sm text-muted">{t(emptyKey)}</p></Card>;
+  return (
+    <Card padded>
+      <ul className="space-y-2">
+        {docs.map((d) => (
+          <li key={d.id} className="flex items-center justify-between border-b border-border last:border-0 pb-2">
+            <div className="min-w-0">
+              <p className="text-sm font-medium truncate">
+                {d.original_filename || d.filename || `Document #${d.id}`}
+              </p>
+              <p className="text-xs text-muted">
+                {(d.kind || d.document_type || "—")} · {fmtDate(d.uploaded_at || d.created_at)}
+              </p>
+            </div>
+            <Badge tone="muted">{d.status || "—"}</Badge>
+          </li>
+        ))}
+      </ul>
+    </Card>
   );
 }

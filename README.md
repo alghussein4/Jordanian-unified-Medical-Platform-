@@ -24,11 +24,17 @@ jump/
 
 All passwords: `JumpDemo!2026`
 
-| Role     | Email             | Sees                                              |
-| -------- | ----------------- | ------------------------------------------------- |
-| Doctor   | `doctor@jump.jo`  | Hospital dashboard, patients, records, imaging    |
-| Lab Tech | `lab@jump.jo`     | Lab results entry                                 |
-| MoH      | `moh@jump.jo`     | National coordination, surveillance map, users    |
+| Role                    | Email                    | Sees                                                       |
+| ----------------------- | ------------------------ | ---------------------------------------------------------- |
+| Doctor                  | `doctor@jump.jo`         | Hospital dashboard, patients, records, imaging             |
+| Lab Tech                | `lab@jump.jo`            | Lab results entry                                          |
+| Nurse                   | `nurse@jump.jo`          | Hospital workspace, patient timelines                      |
+| Hospital Coordinator    | `coordinator@jump.jo`    | Living-donor workups, family-consent packages              |
+| Radiologist             | `radiologist@jump.jo`    | Imaging review, viability assessments                      |
+| MoH                     | `moh@jump.jo`            | Coordination console, surveillance, user mgmt, living-donor approvals |
+
+Run `python manage.py seed_round2_demo` after `seed_hospitals` to create the
+new staff users + sample living-donor / brain-death / notifications data.
 
 ## Running locally
 
@@ -38,7 +44,8 @@ All passwords: `JumpDemo!2026`
 cd jump/backend
 pip install -r requirements.txt
 python manage.py migrate
-python manage.py seed
+python manage.py seed_hospitals
+python manage.py seed_round2_demo      # staff users + sample donors + notifications
 python manage.py runserver 0.0.0.0:8000
 
 # 3. Celery (separate terminals)
@@ -53,9 +60,20 @@ The edge proxy (`node jump/edge-proxy.mjs`) ties everything to a single public p
 
 ## Key features
 
-- **JWT role-based auth** with hospital scoping (doctors only see their hospital's patients)
+- **JWT role-based auth** with hospital scoping; 7 roles (Doctor, Lab Tech,
+  Nurse, Radiologist, Hospital Coordinator, MoH, Patient)
 - **Live cold-ischemia countdowns** on organ matches via Celery Beat
 - **OCR + AI imaging analysis** endpoints (mocked for demo)
+- **AI patient file** — upload one or more documents; system writes
+  diagnoses/labs/imaging/surgeries/alerts and returns structured JSON
+- **Donor pathways** — deceased (brain or cardiac death) and living donor,
+  each with its own wizard and lifecycle
+- **Brain-death checklist** — two-neurologist confirmation, GCS, apnea
+  test, time of declaration; auto-advances patient `donor_status`
+- **Living-donor MoH approval flow** — application → workup → submit →
+  MoH approve/reject (with note)
+- **In-app notifications** — 14 trigger events written to a NotificationLog
+  table and surfaced via a topbar bell with unread badge
 - **Public donor portal** — registration, donor card with QR, and FAQ
 - **National surveillance** — Leaflet map of Jordan with per-governorate stats
 - **Bilingual EN/AR** with RTL support and dark/light themes

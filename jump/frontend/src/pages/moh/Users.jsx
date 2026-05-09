@@ -15,12 +15,22 @@ import { fmtDate } from "../../lib/format";
 const ROLE_OPTIONS = [
   { value: "DOCTOR", labelKey: "users_role_doctor" },
   { value: "LAB_TECH", labelKey: "users_role_lab" },
+  { value: "NURSE", labelKey: "users_role_nurse" },
+  { value: "RADIOLOGIST", labelKey: "users_role_radiologist" },
+  { value: "HOSPITAL_COORDINATOR", labelKey: "users_role_coordinator" },
   { value: "MOH", labelKey: "users_role_moh" },
 ];
+
+const HOSPITAL_STAFF_ROLES = new Set([
+  "DOCTOR", "LAB_TECH", "NURSE", "RADIOLOGIST", "HOSPITAL_COORDINATOR",
+]);
 
 const ROLE_TONE = {
   DOCTOR: "info",
   LAB_TECH: "success",
+  NURSE: "info",
+  RADIOLOGIST: "info",
+  HOSPITAL_COORDINATOR: "warning",
   MOH: "warning",
   PATIENT: "muted",
 };
@@ -254,6 +264,7 @@ export default function Users() {
                 value={form.hospital_id}
                 onChange={(e) => setForm({ ...form, hospital_id: e.target.value })}
                 disabled={form.role === "MOH"}
+                required={HOSPITAL_STAFF_ROLES.has(form.role)}
               >
                 <option value="">
                   {form.role === "MOH"

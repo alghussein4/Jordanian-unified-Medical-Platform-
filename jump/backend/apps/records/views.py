@@ -12,6 +12,7 @@ from .models import Document, ExtractedField, ImagingFinding, OrganViabilityAsse
 from .serializers import DocumentSerializer, OrganViabilityAssessmentSerializer
 from .vision_ai import analyse_image, VisionUnavailable
 from apps.patients.models import Patient
+from apps.notifications import notify
 
 logger = logging.getLogger(__name__)
 
@@ -249,7 +250,48 @@ class DocumentViewSet(viewsets.ModelViewSet):
         doc.ocr_completed_at = timezone.now()
         doc.save()
 
+        # Round 2: notify the right hospital staff that a new document landed.
+        try:
+            self._fire_upload_notifications(request.user, doc)
+        except Exception:
+            # Notifications are best-effort; never break an upload.
+            logger.exception("notification dispatch failed for document %s", doc.id)
+
         return Response(DocumentSerializer(doc).data, status=201)
+
+    def _fire_upload_notifications(self, sender, doc):
+        """Map (kind) -> (event, recipients) and dispatch."""
+        hospital = doc.patient.hospital
+        if doc.kind == "lab_report":
+            # Doctor who registered the patient if known, otherwise all
+            # doctors at the patient's hospital.
+            recipients = []
+            if getattr(doc.patient, "registered_by_id", None):
+                recipients.append(doc.patient.registered_by)
+            else:
+                recipients = notify.doctors_at(hospital)
+            notify.send_to_many(
+                "lab_result_uploaded", recipients,
+                case_id=doc.patient_id, case_type="patient",
+                sender_user=sender if getattr(sender, "is_authenticated", False) else None,
+                extra_context={"document_id": doc.id},
+            )
+        elif doc.kind == "imaging":
+            recipients = notify.role_at(hospital, "RADIOLOGIST") or notify.doctors_at(hospital)
+            notify.send_to_many(
+                "imaging_result_uploaded", recipients,
+                case_id=doc.patient_id, case_type="patient",
+                sender_user=sender if getattr(sender, "is_authenticated", False) else None,
+                extra_context={"document_id": doc.id},
+            )
+        elif doc.kind == "radiology_report":
+            recipients = notify.doctors_at(hospital)
+            notify.send_to_many(
+                "radiology_report_signed", recipients,
+                case_id=doc.patient_id, case_type="patient",
+                sender_user=sender if getattr(sender, "is_authenticated", False) else None,
+                extra_context={"document_id": doc.id},
+            )
 
     def update(self, request, *args, **kwargs):
         document = self.get_object()
@@ -304,3 +346,73 @@ def generate_viability(request):
         )
         created.append(a)
     return Response(OrganViabilityAssessmentSerializer(created, many=True).data, status=201)
+
+
+# ──────────────────────────────────────────────────────────────────────────
+#  Round 2: AI-powered patient-file generation
+# ──────────────────────────────────────────────────────────────────────────
+
+@api_view(["POST"])
+@permission_classes([IsMohOrHospitalStaff])
+def generate_patient_file_view(request):
+    """POST /api/v1/records/patient-file/generate/
+
+    Multipart form with ``patient_id`` and one or more ``files`` entries.
+    Persists each file as a Document, runs the AI extraction pipeline, and
+    returns the structured JSON + medical alerts in a single round-trip.
+    """
+    from .tasks import generate_patient_file as run_pipeline
+
+    patient_id = request.data.get("patient_id")
+    if not patient_id:
+        return Response({"detail": "patient_id is required"}, status=400)
+    patient = _scoped_patient(request.user, patient_id)
+    if not patient:
+        return Response({"detail": "patient not found"}, status=404)
+
+    files = request.FILES.getlist("files") or []
+    if not files:
+        # Allow a single 'file' entry as a convenience for Postman.
+        single = request.FILES.get("file")
+        if single is not None:
+            files = [single]
+    if not files:
+        return Response({"detail": "at least one file is required"}, status=400)
+
+    document_ids = []
+    for f in files:
+        name = (getattr(f, "name", "") or "").lower()
+        if any(k in name for k in ("ct", "mri", "xray", "x-ray", "scan", "us", "imaging")):
+            kind = "imaging"
+        elif any(k in name for k in ("lab", "blood", "cbc", "panel")):
+            kind = "lab_report"
+        elif any(k in name for k in ("rx", "prescription", "med")):
+            kind = "prescription"
+        elif any(k in name for k in ("radiology", "report")):
+            kind = "radiology_report"
+        else:
+            kind = "lab_report"
+        doc = Document.objects.create(
+            patient=patient,
+            uploaded_by=request.user if request.user.is_authenticated else None,
+            kind=kind,
+            file=f,
+            status="processing",
+            ocr_started_at=timezone.now(),
+        )
+        document_ids.append(doc.id)
+
+    # Round 2: run synchronously so the caller receives the structured payload
+    # in one round-trip. Round 3 will switch to .delay() + a polling endpoint.
+    payload = run_pipeline(
+        patient_id=patient.id,
+        document_ids=document_ids,
+        user_id=request.user.id if request.user.is_authenticated else None,
+    )
+
+    # Mark the documents processed now that the pipeline is done.
+    Document.objects.filter(id__in=document_ids).update(
+        status="processed", ocr_completed_at=timezone.now()
+    )
+    payload["document_ids"] = document_ids
+    return Response(payload, status=201)

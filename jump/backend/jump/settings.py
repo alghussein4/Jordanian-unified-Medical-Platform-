@@ -54,6 +54,7 @@ INSTALLED_APPS = [
     "apps.surveillance",
     "apps.intelligence",
     "apps.portal",
+    "apps.notifications",
 ]
 
 MIDDLEWARE = [

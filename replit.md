@@ -38,13 +38,24 @@ Preferred communication style: Simple, everyday language.
 | `apps.intelligence` | AI assessment stubs — organ suitability, recipient risk, drug interactions |
 | `apps.surveillance` | MoH-only national data: hospital readiness snapshots, organ utilization stats, mortality, outbreak alerts, governorates |
 | `apps.portal` | Public donor registration, QR donor cards, FAQ, national stats endpoint |
+| `apps.notifications` | In-app `NotificationLog` with 14 trigger events; bell endpoints (`GET /notifications/`, `GET /notifications/unread-count/`, `POST /notifications/{id}/read/`); `notify.send(...)` never raises |
 | `apps.common` | Shared permission classes, audit logging model |
+
+### Round-2 additions (May 2026)
+
+- `seed_hospitals` mgmt command upserts the 12 verified Jordanian transplant hospitals (hospital model gained `city`, `sector`, `organs_authorized`, `heart_program_active`, `needs_verification`).
+- `MohHospitalAssignment` lets one MoH coordinator oversee multiple hospitals.
+- `BrainDeathConfirmation` (two-neurologist + apnea + declaration time) + `LivingDonorApplication` + `LivingDonorWorkup` with `LIVING_DONOR_STATUS` lifecycle. Patient gained `donor_status`, `is_pre_registered_donor`, `pre_registration_qr_token`, plus `pre_registered_donor_alert` on the detail response.
+- `POST /api/v1/records/patient-file/generate/` — multipart upload that runs the `generate_patient_file` Celery task; persists demographics/diagnoses/meds/labs/imaging/surgeries/alerts and returns structured JSON.
+- `POST /api/v1/auth/register/` — MoH-only convenience alias for creating staff accounts.
+- New frontend screens: Patient Detail tabs (Overview/Labs/Imaging/Documents/Diagnoses/Donor Status) with AI patient-file button, NewDonor pathway selector + 5-step Living-donor wizard, BrainDeath checklist (`/app/brain-death/:patientId`), MoH Coordination "Living Donors" tab with Approve/Reject, topbar notification bell, role-aware Users form for the 5 hospital-staff roles.
+- Run `python manage.py seed_round2_demo` after `seed_hospitals` to provision nurse/coordinator/radiologist demo users, the MoH multi-hospital assignment, sample living-donor applications, an in-progress brain-death record, and five sample notifications.
 
 ### Authentication & Authorization
 
 - **JWT via `djangorestframework-simplejwt`** — access + refresh token pair
 - **Custom token serializer** (`JumpTokenObtainPairSerializer`) embeds `role` and `full_name` in the JWT payload, plus full user object in the login response
-- **Role system:** `DOCTOR`, `LAB_TECH`, `MOH`, `PATIENT`
+- **Role system (7 roles):** `DOCTOR`, `LAB_TECH`, `NURSE`, `RADIOLOGIST`, `HOSPITAL_COORDINATOR`, `MOH`, `PATIENT`. The first five are grouped under `HOSPITAL_STAFF_ROLES` and require a `hospital` FK.
 - **Permission classes** in `apps.common.permissions`:
   - `IsMoh` — MoH-only actions (match approval, surveillance, user management)
   - `IsHospitalStaff` — DOCTOR or LAB_TECH

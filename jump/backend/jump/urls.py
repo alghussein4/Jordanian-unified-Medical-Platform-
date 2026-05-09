@@ -14,4 +14,5 @@ urlpatterns = [
     path("api/v1/surveillance/", include("apps.surveillance.urls")),
     path("api/v1/intelligence/", include("apps.intelligence.urls")),
     path("api/v1/portal/", include("apps.portal.urls")),
+    path("api/v1/notifications/", include("apps.notifications.urls")),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

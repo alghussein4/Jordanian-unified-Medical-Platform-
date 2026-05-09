@@ -3,6 +3,7 @@ import { useAuth } from "../lib/auth";
 import { useTheme } from "../lib/theme";
 import { useT } from "../lib/i18n";
 import { Badge } from "./UI";
+import { NotificationsBell } from "./NotificationsBell";
 
 export function Topbar() {
   const { user } = useAuth();
@@ -23,6 +24,7 @@ export function Topbar() {
           )}
         </div>
         <div className="flex items-center gap-2">
+          {user && <NotificationsBell />}
           <button
             onClick={() => setLang(lang === "en" ? "ar" : "en")}
             title="Toggle language"

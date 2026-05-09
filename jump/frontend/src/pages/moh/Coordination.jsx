@@ -20,21 +20,45 @@ const TABS = [
   { key: "active", label: "coord_active" },
   { key: "pending", label: "coord_pending" },
   { key: "history", label: "coord_history" },
+  { key: "living", label: "coord_living" },
 ];
 
 export default function Coordination() {
   const { t } = useT();
   const [matches, setMatches] = useState([]);
+  const [livingApps, setLivingApps] = useState([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState("active");
   const [working, setWorking] = useState({});
 
   async function load() {
-    const { data } = await api.get("/coordination/matches/");
-    setMatches(data);
+    const [m, l] = await Promise.all([
+      api.get("/coordination/matches/"),
+      api.get("/coordination/living-donors/").catch(() => ({ data: [] })),
+    ]);
+    setMatches(m.data);
+    setLivingApps(Array.isArray(l.data) ? l.data : l.data.results || []);
   }
 
   useEffect(() => { load().finally(()=>setLoading(false)); }, []);
+
+  async function decideLiving(app, decision) {
+    const note = decision === "moh_rejected"
+      ? prompt("Reason for rejection? (optional)") || ""
+      : prompt("Approval note? (optional)") || "";
+    setWorking((w) => ({ ...w, [`L${app.id}`]: decision }));
+    try {
+      await api.patch(`/coordination/living-donors/${app.id}/`, {
+        status: decision,
+        moh_decision_note: note,
+      });
+      await load();
+    } catch (e) {
+      alert(e?.response?.data?.detail || "Could not update application.");
+    } finally {
+      setWorking((w) => ({ ...w, [`L${app.id}`]: null }));
+    }
+  }
 
   const filtered = useMemo(() => {
     if (tab === "pending") return matches.filter((m) => m.status === "awaiting_moh");
@@ -73,6 +97,7 @@ export default function Coordination() {
         {TABS.map((tb) => {
           const count = tb.key === "active" ? matches.filter((m)=>["proposed","awaiting_moh","awaiting_family","approved"].includes(m.status)).length
                       : tb.key === "pending" ? matches.filter((m)=>m.status==="awaiting_moh").length
+                      : tb.key === "living" ? livingApps.filter((a)=>a.status === "submitted_to_moh").length
                       : matches.filter((m)=>["connected","expired","cancelled"].includes(m.status)).length;
           return (
             <button key={tb.key} onClick={()=>setTab(tb.key)}
@@ -84,7 +109,9 @@ export default function Coordination() {
         })}
       </div>
 
-      {loading ? <Card><LoadingBlock /></Card> : (
+      {loading ? <Card><LoadingBlock /></Card> : tab === "living" ? (
+        <LivingDonorList apps={livingApps} decide={decideLiving} working={working} />
+      ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {filtered.map((m) => (
             <MatchCard key={m.id} m={m} approve={approve} connect={connect} working={working[m.id]} />
@@ -97,6 +124,75 @@ export default function Coordination() {
         </div>
       )}
     </div>
+  );
+}
+
+function LivingDonorList({ apps, decide, working }) {
+  const pending = apps.filter((a) => a.status === "submitted_to_moh");
+  const others = apps.filter((a) => a.status !== "submitted_to_moh");
+  return (
+    <div className="space-y-6">
+      <section>
+        <h3 className="font-semibold mb-3">Awaiting MoH decision <Badge tone="warning" className="ml-2">{pending.length}</Badge></h3>
+        {pending.length === 0 ? (
+          <Card className="text-center"><p className="text-muted text-sm">No applications awaiting decision.</p></Card>
+        ) : (
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            {pending.map((a) => <LivingDonorCard key={a.id} a={a} decide={decide} working={working[`L${a.id}`]} />)}
+          </div>
+        )}
+      </section>
+      {others.length > 0 && (
+        <section>
+          <h3 className="font-semibold mb-3">All applications <Badge tone="muted" className="ml-2">{others.length}</Badge></h3>
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            {others.map((a) => <LivingDonorCard key={a.id} a={a} decide={decide} working={working[`L${a.id}`]} compact />)}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function LivingDonorCard({ a, decide, working, compact = false }) {
+  const tone = a.status === "moh_approved" ? "success"
+             : a.status === "moh_rejected" || a.status === "withdrawn" ? "danger"
+             : a.status === "submitted_to_moh" ? "warning"
+             : "info";
+  const donor = a.donor_patient_detail || {};
+  const recipient = a.intended_recipient_detail;
+  const total = a.workup_total ?? (a.workup_items || []).length;
+  const completed = a.workup_completed ?? (a.workup_items || []).filter((w) => w.status === "completed").length;
+  return (
+    <Card>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-xs uppercase tracking-widest text-muted">Application #{a.id}</p>
+          <p className="display text-xl font-bold">{donor.full_name_en || `Donor #${a.donor_patient}`}</p>
+          <p className="text-xs text-muted">{a.kind_label || a.kind} · {(a.organs_offered || []).join(", ")}</p>
+        </div>
+        <Badge tone={tone}>{(a.status_label || a.status).replace(/_/g, " ")}</Badge>
+      </div>
+      {recipient && (
+        <p className="text-sm mt-3"><span className="text-muted">Recipient:</span> {recipient.full_name_en} {a.relationship_to_recipient ? `(${a.relationship_to_recipient})` : ""}</p>
+      )}
+      {!compact && (
+        <p className="text-sm text-muted mt-2">Workup: <b className="text-text">{completed}/{total}</b> completed</p>
+      )}
+      {a.moh_decision_note && (
+        <p className="text-xs text-muted mt-2 italic">Note: {a.moh_decision_note}</p>
+      )}
+      {a.status === "submitted_to_moh" && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Button onClick={() => decide(a, "moh_approved")} disabled={!!working}>
+            {working === "moh_approved" ? "Approving…" : <><Icon.Check /> Approve</>}
+          </Button>
+          <Button variant="danger" onClick={() => decide(a, "moh_rejected")} disabled={!!working}>
+            {working === "moh_rejected" ? "Rejecting…" : "Reject"}
+          </Button>
+        </div>
+      )}
+    </Card>
   );
 }
 

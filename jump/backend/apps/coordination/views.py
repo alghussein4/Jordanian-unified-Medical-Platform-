@@ -1,36 +1,46 @@
 from django.utils import timezone
-from rest_framework import viewsets, generics, status
-from rest_framework.decorators import api_view, permission_classes, action
+from rest_framework import generics, status, viewsets
+from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from apps.common.audit import record
+from apps.common.permissions import IsMoh
+from apps.notifications import notify
+from apps.patients.models import Patient
+
 from .models import (
+    BrainDeathConfirmation,
     Donor,
-    WaitingListEntry,
-    Match,
     FamilyConsentPackage,
+    LivingDonorApplication,
+    LivingDonorWorkup,
+    Match,
     TransplantReadinessScore,
+    WaitingListEntry,
 )
 from .serializers import (
+    BrainDeathConfirmationSerializer,
     DonorSerializer,
-    WaitingListEntrySerializer,
-    MatchSerializer,
     FamilyConsentPackageSerializer,
+    LivingDonorApplicationSerializer,
+    LivingDonorWorkupSerializer,
+    MatchSerializer,
     ReadinessSerializer,
+    WaitingListEntrySerializer,
 )
-from apps.common.permissions import IsMoh, IsHospitalStaff
-from apps.common.audit import record
-from apps.patients.models import Patient
 
 
 class IsMohOrHospitalStaff(IsAuthenticated):
-    """Either MoH or hospital staff (DOCTOR / LAB_TECH) can read coordination data."""
+    """MoH or any of the 5 hospital-staff roles can read coordination data."""
 
     def has_permission(self, request, view):
         if not super().has_permission(request, view):
             return False
-        return getattr(request.user, "role", None) in ("MOH", "DOCTOR", "LAB_TECH")
+        from apps.accounts.models import HOSPITAL_STAFF_ROLES
+        role = getattr(request.user, "role", None)
+        return role == "MOH" or role in HOSPITAL_STAFF_ROLES
 
 
 CONSENT_TEMPLATE_AR = """\
@@ -72,7 +82,6 @@ FATWA_REFS = [
 
 
 def _hospital_donor_queryset(user):
-    """Return a Donor queryset scoped to the user's hospital (MOH sees all)."""
     if user.role == "MOH":
         return Donor.objects.all()
     if user.hospital_id:
@@ -81,7 +90,6 @@ def _hospital_donor_queryset(user):
 
 
 def _hospital_match_queryset(user):
-    """Return a Match queryset scoped to the user's hospital (MOH sees all)."""
     if user.role == "MOH":
         return Match.objects.all()
     if user.hospital_id:
@@ -91,6 +99,15 @@ def _hospital_match_queryset(user):
             waiting_list_entry__hospital=user.hospital
         )
     return Match.objects.none()
+
+
+def _scoped_patient(user, patient_id):
+    qs = Patient.objects.filter(id=patient_id)
+    if user.role != "MOH":
+        if not user.hospital_id:
+            return None
+        qs = qs.filter(hospital=user.hospital)
+    return qs.first()
 
 
 class DonorViewSet(viewsets.ModelViewSet):
@@ -108,7 +125,6 @@ class DonorViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("You do not have permission to modify this donor record.")
 
     def _validate_patient_id(self, patient_id):
-        """Ensure the referenced patient belongs to the caller's hospital."""
         if not patient_id:
             return
         user = self.request.user
@@ -165,7 +181,6 @@ class WaitingListView(generics.ListAPIView):
             qs = qs.filter(organ_needed=organ)
         if urgency:
             qs = qs.filter(urgency=urgency)
-        # critical first, then urgent, then routine
         urgency_rank = {"critical": 0, "urgent": 1, "routine": 2}
         return sorted(qs, key=lambda e: (urgency_rank.get(e.urgency, 3), e.listed_at))
 
@@ -187,15 +202,74 @@ class MatchViewSet(viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         self._assert_moh()
-        return super().create(request, *args, **kwargs)
+        response = super().create(request, *args, **kwargs)
+        # Notify donor- and recipient-hospital coordinators that MoH has
+        # proposed a new match.
+        try:
+            match_id = response.data.get("id") if hasattr(response, "data") else None
+            if match_id:
+                m = Match.objects.select_related(
+                    "donor__registering_hospital",
+                    "waiting_list_entry__hospital",
+                ).filter(id=match_id).first()
+                if m:
+                    donor_h = m.donor.registering_hospital if m.donor else None
+                    recip_h = m.waiting_list_entry.hospital if m.waiting_list_entry else None
+                    recipients = (
+                        notify.role_at(donor_h, "HOSPITAL_COORDINATOR")
+                        + notify.doctors_at(donor_h)
+                        + notify.role_at(recip_h, "HOSPITAL_COORDINATOR")
+                        + notify.doctors_at(recip_h)
+                    )
+                    notify.send_to_many(
+                        "match_proposed_by_moh", recipients,
+                        case_id=match_id, case_type="match", sender_user=request.user,
+                    )
+        except Exception:
+            pass
+        return response
+
+    def _maybe_notify_status_change(self, before_status, match):
+        if before_status == match.status:
+            return
+        donor_h = match.donor.registering_hospital if match.donor else None
+        recip_h = match.waiting_list_entry.hospital if match.waiting_list_entry else None
+        if match.status == "cancelled":
+            recipients = (
+                notify.doctors_at(donor_h)
+                + notify.role_at(donor_h, "HOSPITAL_COORDINATOR")
+                + notify.doctors_at(recip_h)
+                + notify.role_at(recip_h, "HOSPITAL_COORDINATOR")
+            )
+            notify.send_to_many(
+                "harvest_rejected", recipients,
+                case_id=match.id, case_type="match",
+                sender_user=self.request.user,
+            )
 
     def update(self, request, *args, **kwargs):
         self._assert_moh()
-        return super().update(request, *args, **kwargs)
+        before = self.get_object().status
+        response = super().update(request, *args, **kwargs)
+        try:
+            m = Match.objects.filter(id=kwargs.get("pk") or self.kwargs.get("pk")).first()
+            if m:
+                self._maybe_notify_status_change(before, m)
+        except Exception:
+            pass
+        return response
 
     def partial_update(self, request, *args, **kwargs):
         self._assert_moh()
-        return super().partial_update(request, *args, **kwargs)
+        before = self.get_object().status
+        response = super().partial_update(request, *args, **kwargs)
+        try:
+            m = Match.objects.filter(id=kwargs.get("pk") or self.kwargs.get("pk")).first()
+            if m:
+                self._maybe_notify_status_change(before, m)
+        except Exception:
+            pass
+        return response
 
     def destroy(self, request, *args, **kwargs):
         self._assert_moh()
@@ -209,6 +283,23 @@ class MatchViewSet(viewsets.ModelViewSet):
         match.approved_by_moh = request.user
         match.save()
         record(request, "match.approve", "Match", match.id, before=before, after=MatchSerializer(match).data)
+        # Notify both hospitals' surgeons + coordinators that the harvest is
+        # cleared to proceed.
+        try:
+            donor_h = match.donor.registering_hospital if match.donor else None
+            recip_h = match.waiting_list_entry.hospital if match.waiting_list_entry else None
+            recipients = (
+                notify.doctors_at(donor_h)
+                + notify.role_at(donor_h, "HOSPITAL_COORDINATOR")
+                + notify.doctors_at(recip_h)
+                + notify.role_at(recip_h, "HOSPITAL_COORDINATOR")
+            )
+            notify.send_to_many(
+                "harvest_approved", recipients,
+                case_id=match.id, case_type="match", sender_user=request.user,
+            )
+        except Exception:
+            pass
         return Response(MatchSerializer(match).data)
 
     @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated, IsMoh])
@@ -235,6 +326,16 @@ def generate_family_consent(request):
         donor=donor, package_text=pkg_text, fatwa_refs=FATWA_REFS
     )
     record(request, "family_consent.generate", "FamilyConsentPackage", pkg.id)
+    # Notify the hospital coordinator at the donor's hospital that the
+    # consent package is ready for the family meeting.
+    try:
+        recipients = notify.role_at(donor.registering_hospital, "HOSPITAL_COORDINATOR")
+        notify.send_to_many(
+            "family_consent_package_ready", recipients,
+            case_id=donor.id, case_type="donor", sender_user=request.user,
+        )
+    except Exception:
+        pass
     return Response(FamilyConsentPackageSerializer(pkg).data, status=201)
 
 
@@ -254,3 +355,208 @@ def readiness_for_match(request, match_id):
         },
     )
     return Response(ReadinessSerializer(score).data)
+
+
+# ──────────────────────────────────────────────────────────────────────────
+#  Round 2: brain-death confirmation endpoints
+# ──────────────────────────────────────────────────────────────────────────
+
+
+class BrainDeathConfirmationViewSet(viewsets.ModelViewSet):
+    """POST creates a confirmation for a patient. PATCH updates by id.
+
+    GET-by-patient is exposed via ``BrainDeathByPatientView`` because the
+    spec wants ``/brain-death/{patient_id}/`` for retrieval but ``/{id}/``
+    for updates.
+    """
+
+    serializer_class = BrainDeathConfirmationSerializer
+    permission_classes = [IsMohOrHospitalStaff]
+    http_method_names = ["post", "patch", "get", "head", "options"]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = BrainDeathConfirmation.objects.select_related(
+            "patient", "certifying_hospital",
+            "confirmed_by_neurologist_1", "confirmed_by_neurologist_2",
+        )
+        if user.role == "MOH":
+            return qs
+        if user.hospital_id:
+            return qs.filter(patient__hospital=user.hospital)
+        return qs.none()
+
+    def _scope_patient_or_403(self, patient_id):
+        patient = _scoped_patient(self.request.user, patient_id)
+        if not patient:
+            raise PermissionDenied("Patient not found or not in your hospital.")
+        return patient
+
+    def perform_create(self, serializer):
+        patient_id = self.request.data.get("patient")
+        patient = self._scope_patient_or_403(patient_id)
+        bd = serializer.save(certifying_hospital=patient.hospital)
+        self._maybe_advance_donor_status(bd)
+        record(self.request, "brain_death.create", "BrainDeathConfirmation", bd.id)
+
+    def perform_update(self, serializer):
+        # Lock the patient and certifying_hospital fields on update — the
+        # original record's scope must not be reassigned to a patient outside
+        # the caller's hospital.
+        original = serializer.instance
+        validated = serializer.validated_data
+        if "patient" in validated and validated["patient"].pk != original.patient_id:
+            raise PermissionDenied("Cannot reassign a brain-death record to a different patient.")
+        if "certifying_hospital" in validated and validated["certifying_hospital"].pk != original.certifying_hospital_id:
+            raise PermissionDenied("Cannot reassign a brain-death record to a different hospital.")
+        bd = serializer.save()
+        self._maybe_advance_donor_status(bd)
+        record(self.request, "brain_death.update", "BrainDeathConfirmation", bd.id)
+
+    @staticmethod
+    def _maybe_advance_donor_status(bd):
+        """Auto-advance the patient's donor_status when the checklist completes."""
+        if bd.is_complete and bd.patient.donor_status not in (
+            "brain_death_confirmed", "family_approached", "family_consented",
+            "organs_assessed", "submitted_to_moh", "moh_approved",
+            "harvest_in_progress", "organs_procured", "case_closed",
+        ):
+            bd.patient.donor_status = "brain_death_confirmed"
+            bd.patient.save(update_fields=["donor_status"])
+
+
+class BrainDeathByPatientView(generics.RetrieveAPIView):
+    """GET /api/v1/coordination/brain-death/{patient_id}/"""
+
+    serializer_class = BrainDeathConfirmationSerializer
+    permission_classes = [IsMohOrHospitalStaff]
+    lookup_url_kwarg = "patient_id"
+
+    def get_object(self):
+        patient_id = self.kwargs["patient_id"]
+        patient = _scoped_patient(self.request.user, patient_id)
+        if not patient:
+            from rest_framework.exceptions import NotFound
+            raise NotFound("Patient not found or not in your hospital.")
+        try:
+            return BrainDeathConfirmation.objects.select_related(
+                "patient", "certifying_hospital",
+            ).get(patient=patient)
+        except BrainDeathConfirmation.DoesNotExist:
+            from rest_framework.exceptions import NotFound
+            raise NotFound("No brain-death confirmation exists for this patient.")
+
+
+# ──────────────────────────────────────────────────────────────────────────
+#  Round 2: living donor application endpoints
+# ──────────────────────────────────────────────────────────────────────────
+
+
+class LivingDonorApplicationViewSet(viewsets.ModelViewSet):
+    serializer_class = LivingDonorApplicationSerializer
+    permission_classes = [IsMohOrHospitalStaff]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = LivingDonorApplication.objects.select_related(
+            "donor_patient", "intended_recipient",
+            "submitted_by", "moh_decision_by",
+        ).prefetch_related("workup_items")
+        if user.role == "MOH":
+            return qs
+        if user.hospital_id:
+            return qs.filter(donor_patient__hospital=user.hospital)
+        return qs.none()
+
+    def perform_create(self, serializer):
+        donor_patient_id = self.request.data.get("donor_patient")
+        if not _scoped_patient(self.request.user, donor_patient_id):
+            raise ValidationError({
+                "donor_patient": "Patient not found or not in your hospital."
+            })
+        # If an intended_recipient is supplied, scope-check it too.
+        recipient_id = self.request.data.get("intended_recipient")
+        if recipient_id and not _scoped_patient(self.request.user, recipient_id):
+            raise ValidationError({
+                "intended_recipient": "Recipient not found or not in your hospital."
+            })
+        app = serializer.save(submitted_by=self.request.user)
+        record(self.request, "living_donor.create", "LivingDonorApplication", app.id)
+
+    def perform_update(self, serializer):
+        # Only MoH may move an application into the moh_approved / moh_rejected
+        # terminal states — those statuses must reflect a real ministry
+        # decision, not a hospital-side write.
+        new_status = self.request.data.get("status")
+        before_status = serializer.instance.status
+        extra = {}
+        if new_status in ("moh_approved", "moh_rejected"):
+            if self.request.user.role != "MOH":
+                raise PermissionDenied(
+                    "Only the Ministry of Health can approve or reject a living-donor application."
+                )
+            extra["moh_decision_by"] = self.request.user
+        app = serializer.save(**extra)
+        record(self.request, "living_donor.update", "LivingDonorApplication", app.id)
+
+        # Notify the right people whenever the lifecycle state crosses a
+        # meaningful threshold. Surface failures to the log so silent
+        # breakage is investigatable, but never block the API response.
+        try:
+            self._notify_status_change(before_status, app)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception(
+                "living-donor notify failed app=%s before=%s after=%s",
+                app.id, before_status, app.status,
+            )
+
+    def _notify_status_change(self, before_status, app):
+        if before_status == app.status:
+            return
+        hospital = app.donor_patient.hospital if app.donor_patient else None
+        if app.status == "submitted_to_moh":
+            recipients = notify.moh_assigned_to(hospital) or notify.all_moh()
+            notify.send_to_many(
+                "donor_case_submitted_to_moh", recipients,
+                case_id=app.id, case_type="living_donor",
+                sender_user=self.request.user,
+            )
+        elif app.status == "moh_approved":
+            recipients = (
+                ([app.submitted_by] if app.submitted_by_id else [])
+                + notify.role_at(hospital, "HOSPITAL_COORDINATOR")
+            )
+            notify.send_to_many(
+                "living_donor_moh_approved", recipients,
+                case_id=app.id, case_type="living_donor",
+                sender_user=self.request.user,
+                extra_context={"jcotd": app.jcotd_approval_number or ""},
+            )
+        elif app.status == "moh_rejected":
+            recipients = [app.submitted_by] if app.submitted_by_id else []
+            notify.send_to_many(
+                "living_donor_moh_rejected", recipients,
+                case_id=app.id, case_type="living_donor",
+                sender_user=self.request.user,
+                extra_context={"reason": (app.moh_decision_note or "")[:200]},
+            )
+
+    @action(detail=True, methods=["get", "post"], url_path="workup")
+    def workup(self, request, pk=None):
+        app = self.get_object()
+        if request.method == "GET":
+            items = app.workup_items.all()
+            return Response(LivingDonorWorkupSerializer(items, many=True).data)
+
+        # POST — add a new workup item.
+        data = dict(request.data)
+        # normalize multipart-style single-element lists
+        for k, v in list(data.items()):
+            if isinstance(v, list) and len(v) == 1:
+                data[k] = v[0]
+        serializer = LivingDonorWorkupSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        item = serializer.save(application=app, performed_by=request.user)
+        record(request, "living_donor.workup_add", "LivingDonorWorkup", item.id)
+        return Response(LivingDonorWorkupSerializer(item).data, status=status.HTTP_201_CREATED)

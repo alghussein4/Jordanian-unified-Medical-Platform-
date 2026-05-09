@@ -1,6 +1,8 @@
 from django.conf import settings
 from django.db import models
 
+from apps.common.donor_status import DONOR_PATIENT_STATUS
+
 BLOOD_TYPES = (
     ("A+", "A+"), ("A-", "A-"),
     ("B+", "B+"), ("B-", "B-"),
@@ -33,6 +35,20 @@ class Patient(models.Model):
     hospital = models.ForeignKey(
         "accounts.Hospital", on_delete=models.SET_NULL, null=True, blank=True, related_name="patients"
     )
+    # Donor-pathway state machine (Round 2). Default for every patient is
+    # ``admitted``; advanced by the brain-death checklist screen, the
+    # donor-registration wizard, and the MoH coordination screen.
+    donor_status = models.CharField(
+        max_length=32,
+        choices=DONOR_PATIENT_STATUS,
+        default="admitted",
+        blank=True,
+    )
+    # Set when a citizen who pre-registered through the public donor portal
+    # is later admitted as a patient. Lets staff see a green-banner alert
+    # ("This patient is a registered organ donor") on the patient detail.
+    is_pre_registered_donor = models.BooleanField(default=False)
+    pre_registration_qr_token = models.CharField(max_length=64, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
