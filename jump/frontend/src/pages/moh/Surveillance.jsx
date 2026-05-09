@@ -73,12 +73,39 @@ export default function Surveillance() {
     }, {})
   ).sort((a,b)=>a.period.localeCompare(b.period)).map((g)=> ({ ...g, avg_wait: Math.round(g.avg_wait / Math.max(1,g.n)) }));
 
+  const lowCapacity = decoratedSnapshots
+    .map((s) => {
+      const totalBlood = Object.values(s.blood_supply || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+      const lowIcu = (s.icu_beds_available ?? 0) < 2;
+      const lowBlood = totalBlood < 5;
+      return { ...s, totalBlood, lowIcu, lowBlood, isLow: lowIcu || lowBlood };
+    })
+    .filter((s) => s.isLow);
+
   return (
     <div>
       <PageHeader
         title={t("nav_surveillance")}
         subtitle="National view: hospital readiness, outbreaks, utilisation, mortality."
       />
+
+      {!loading && lowCapacity.length > 0 && (
+        <Card className="mb-4 border-[color-mix(in_oklch,var(--color-danger)_45%,transparent)] bg-[color-mix(in_oklch,var(--color-danger)_8%,var(--color-surface))]">
+          <p className="font-semibold text-[var(--color-danger)]">
+            ⚠ {t("surv_alert_low_capacity")} ({lowCapacity.length})
+          </p>
+          <ul className="mt-2 space-y-1 text-sm">
+            {lowCapacity.map((s) => (
+              <li key={s.id} className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">{s.hospital_name}</span>
+                <span className="text-xs text-muted">· {s.governorate}</span>
+                {s.lowIcu && <Badge tone="danger">{t("surv_alert_icu")} ({s.icu_beds_available})</Badge>}
+                {s.lowBlood && <Badge tone="danger">{t("surv_alert_blood")} ({s.totalBlood})</Badge>}
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
 
       {loading ? <Card><LoadingBlock /></Card> : (
         <>
@@ -150,12 +177,12 @@ export default function Surveillance() {
                     <XAxis dataKey="period" stroke="var(--color-text-muted)" fontSize={11} />
                     <YAxis stroke="var(--color-text-muted)" fontSize={11} />
                     <Tooltip contentStyle={tooltipStyle} />
-                    <Line type="monotone" dataKey="deaths" stroke="var(--color-critical)" strokeWidth={2} dot={false} />
-                    <Line type="monotone" dataKey="avg_wait" stroke="var(--color-primary)" strokeWidth={2} dot={false} />
+                    <Line type="monotone" dataKey="deaths" name={t("surv_deaths")} stroke="var(--color-critical)" strokeWidth={2} dot={false} />
+                    <Line type="monotone" dataKey="avg_wait" name={t("surv_avg_wait")} stroke="var(--color-primary)" strokeWidth={2} dot={false} />
                   </LineChart>
                 </ResponsiveContainer>
               </div>
-              <p className="text-xs text-muted mt-2">Deaths and average wait time per month.</p>
+              <p className="text-xs text-muted mt-2">Deaths and {t("surv_avg_wait")} per month.</p>
             </Card>
           </div>
         </>

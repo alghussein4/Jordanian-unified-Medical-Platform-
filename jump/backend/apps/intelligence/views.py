@@ -1,4 +1,8 @@
+import json
 import time
+import urllib.parse
+import urllib.request
+
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -70,22 +74,79 @@ def recipient_risk(request):
     return Response(payload)
 
 
+# Common immunosuppressants we always check the candidate drug against.
+TRANSPLANT_DRUGS = ["tacrolimus", "cyclosporine", "mycophenolate", "sirolimus", "everolimus", "prednisone"]
+
+
+def _openfda_query(drug):
+    """Hit the public openFDA drug-label endpoint and pull interaction text.
+
+    Returns ``(interactions, source, error)`` where ``interactions`` is a
+    list of ``{drug, interaction}`` dicts. Falls back to an empty list if
+    openFDA is unreachable or rate-limits us.
+    """
+    if not drug:
+        return [], "openFDA", "No drug provided."
+    q = urllib.parse.quote(f'openfda.generic_name:"{drug}" OR openfda.brand_name:"{drug}"')
+    url = f"https://api.fda.gov/drug/label.json?search={q}&limit=1"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "JUMP-Jordan/1.0"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:  # pragma: no cover — network errors handled gracefully
+        return [], "openFDA (unreachable)", str(exc)
+
+    results = data.get("results") or []
+    if not results:
+        return [], "openFDA", "No label found for this drug."
+
+    label = results[0]
+    interaction_text = " ".join(label.get("drug_interactions", []) or []).lower()
+    if not interaction_text:
+        return [], "openFDA", None
+
+    out = []
+    for tx in TRANSPLANT_DRUGS:
+        if tx in interaction_text:
+            # extract a short surrounding sentence so the UI shows context
+            idx = interaction_text.find(tx)
+            start = max(0, idx - 120)
+            end = min(len(interaction_text), idx + 200)
+            snippet = interaction_text[start:end].strip().capitalize()
+            out.append({
+                "drug": tx.capitalize(),
+                "interaction": snippet[:280] + ("…" if len(snippet) > 280 else ""),
+            })
+    return out, "openFDA", None
+
+
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def drug_interaction(request):
     rid = request.data.get("recipient_patient_id")
-    drug = request.data.get("candidate_drug", "")
-    time.sleep(1)
-    interactions = [
-        {"drug": "Tacrolimus", "interaction": "Increased nephrotoxicity risk", "severity": "high"},
-        {"drug": "Mycophenolate", "interaction": "Possible additive GI toxicity", "severity": "moderate"},
-    ]
+    drug = (request.data.get("candidate_drug") or "").strip()
+
+    interactions, source, err = _openfda_query(drug)
+    if interactions:
+        # If openFDA flagged any interaction with a transplant immunosuppressant,
+        # treat the worst as 'high' until a finer severity model is in place.
+        severity = "high"
+        alternative = (
+            "Consult the recipient's transplant pharmacist. openFDA flagged a "
+            "possible interaction with one or more immunosuppressants; consider "
+            "an alternative agent if clinically equivalent."
+        )
+    else:
+        severity = "low"
+        alternative = err or "No interactions reported in openFDA against common immunosuppressants."
+
     payload = {
         "recipient_patient_id": rid,
         "candidate_drug": drug,
         "interactions": interactions,
-        "severity": "high",
-        "alternative_suggestion": "Consider azithromycin instead of clarithromycin if antibiotic is required.",
+        "severity": severity,
+        "source": source,
+        "alternative_suggestion": alternative,
     }
     if rid:
         try:
@@ -93,8 +154,8 @@ def drug_interaction(request):
                 recipient_patient_id=rid,
                 candidate_drug=drug,
                 interactions=interactions,
-                severity="high",
-                alternative_suggestion=payload["alternative_suggestion"],
+                severity=severity,
+                alternative_suggestion=alternative,
             )
         except Exception:
             pass

@@ -10,10 +10,12 @@ const HOSPITAL_ITEMS = [
   { to: "/app/imaging",       icon: Icon.Image,        tkey: "nav_imaging" },
   { to: "/app/intelligence",  icon: Icon.Brain,        tkey: "nav_intelligence" },
   { to: "/app/donors",        icon: Icon.Donor,        tkey: "nav_donors" },
-  { to: "/app/labs",          icon: Icon.Beaker,       tkey: "nav_labs" },
+  { to: "/app/living-donors", icon: Icon.Donor,        tkey: "nav_living_donors" },
+  { to: "/app/labs",          icon: Icon.Beaker,       tkey: "nav_capacity" },
 ];
 
 const MOH_ITEMS = [
+  { to: "/app/coordination",  icon: Icon.Dashboard,    tkey: "nav_dashboard" },
   { to: "/app/coordination",  icon: Icon.Coord,        tkey: "nav_coordination" },
   { to: "/app/surveillance",  icon: Icon.Map,          tkey: "nav_surveillance" },
   { to: "/app/users",         icon: Icon.Users,        tkey: "nav_users" },
@@ -28,7 +30,7 @@ export function Sidebar() {
   const { t } = useT();
 
   const isMoh = user?.role === "MOH";
-  const HOSPITAL_STAFF_ROLES = ["DOCTOR", "LAB_TECH", "NURSE", "RADIOLOGIST", "HOSPITAL_COORDINATOR"];
+  const HOSPITAL_STAFF_ROLES = ["DOCTOR", "LAB_TECH", "NURSE", "RADIOLOGIST", "HOSPITAL_COORDINATOR", "NEUROLOGIST"];
   const isStaff = HOSPITAL_STAFF_ROLES.includes(user?.role);
 
   return (
@@ -45,14 +47,14 @@ export function Sidebar() {
         {isStaff && (
           <Section title={t("nav_hospital")}>
             {HOSPITAL_ITEMS.map(({ to, tkey, icon }) => (
-              <SideLink key={to} to={to} tkey={tkey} icon={icon} t={t} />
+              <SideLink key={tkey} to={to} tkey={tkey} icon={icon} t={t} />
             ))}
           </Section>
         )}
         {isMoh && (
           <Section title={t("nav_ministry")}>
             {MOH_ITEMS.map(({ to, tkey, icon }) => (
-              <SideLink key={to} to={to} tkey={tkey} icon={icon} t={t} />
+              <SideLink key={tkey} to={to} tkey={tkey} icon={icon} t={t} end={tkey === "nav_dashboard"} />
             ))}
           </Section>
         )}
@@ -94,11 +96,12 @@ function Section({ title, children }) {
   );
 }
 
-function SideLink({ to, icon: IconCmp, tkey, t }) {
+function SideLink({ to, icon: IconCmp, tkey, t, end }) {
   return (
     <li>
       <NavLink
         to={to}
+        end={end}
         className={({ isActive }) =>
           `flex items-center gap-3 rounded-xl px-3 py-2 text-sm transition ${
             isActive

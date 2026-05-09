@@ -113,9 +113,19 @@ export default function Patients() {
     <div>
       <PageHeader
         title={t("nav_patients")}
-        subtitle={`${patients.length} patients on file`}
+        subtitle={`${t("patients_subtitle")} · ${patients.length} on file`}
         right={<Button to="/app/patients/new"><Icon.Plus /> {t("patients_new")}</Button>}
       />
+
+      {!loading && patients.length === 0 && (
+        <Card className="mb-4 text-center">
+          <p className="display text-lg font-semibold">{t("patients_empty_title")}</p>
+          <p className="text-sm text-muted mt-1">{t("patients_empty_sub")}</p>
+          <div className="mt-4 flex justify-center">
+            <Button to="/app/patients/new"><Icon.Plus /> {t("patients_new")}</Button>
+          </div>
+        </Card>
+      )}
 
       {/* Drag-and-drop import zone */}
       <div

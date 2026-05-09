@@ -45,10 +45,16 @@ export default function Records() {
       <div className="grid lg:grid-cols-2 gap-4">
         <Card>
           <h2 className="display text-lg font-semibold mb-4">{t("records_upload")}</h2>
+          {patients.length === 0 && (
+            <div className="mb-3 rounded-xl border border-[color-mix(in_oklch,var(--color-warning)_30%,transparent)] bg-[color-mix(in_oklch,var(--color-warning)_8%,var(--color-surface))] p-3 text-sm">
+              {t("records_no_patients")}
+            </div>
+          )}
           <form onSubmit={upload} className="space-y-3">
             <div>
               <label>Patient</label>
-              <select value={patientId} onChange={(e)=>setPatientId(e.target.value)}>
+              <select value={patientId} onChange={(e)=>setPatientId(e.target.value)} disabled={patients.length === 0}>
+                {patients.length === 0 && <option value="">— No patients —</option>}
                 {patients.map((p)=>(<option key={p.id} value={p.id}>{p.full_name_en} · {p.national_id}</option>))}
               </select>
             </div>

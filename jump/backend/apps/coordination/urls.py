@@ -6,6 +6,7 @@ from .views import (
     BrainDeathConfirmationViewSet,
     DonorViewSet,
     LivingDonorApplicationViewSet,
+    LivingDonorProfileViewSet,
     MatchViewSet,
     WaitingListView,
     assign_neurologists,
@@ -17,6 +18,7 @@ router = DefaultRouter()
 router.register("donors", DonorViewSet, basename="donor")
 router.register("matches", MatchViewSet, basename="match")
 router.register("living-donors", LivingDonorApplicationViewSet, basename="living-donor")
+router.register("living-donor-profiles", LivingDonorProfileViewSet, basename="living-donor-profile")
 router.register("brain-death", BrainDeathConfirmationViewSet, basename="brain-death")
 
 urlpatterns = [

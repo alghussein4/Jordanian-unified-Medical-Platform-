@@ -106,7 +106,8 @@ export default function Intelligence() {
               </div>
               <div className="mt-3">
                 <label>Candidate drug</label>
-                <input value={drug} onChange={(e)=>setDrug(e.target.value)} />
+                <input value={drug} onChange={(e)=>setDrug(e.target.value)} placeholder={t("intel_drug_placeholder")} />
+                <p className="text-xs text-muted mt-1">{t("intel_drug_source")}</p>
               </div>
             </>
           )}
@@ -150,16 +151,25 @@ export default function Intelligence() {
           )}
           {out?.kind === "drug" && (
             <div>
-              <Badge tone={out.data.severity === "high" ? "danger" : "warning"}>{out.data.severity}</Badge>
-              <ul className="mt-3 space-y-2">
-                {out.data.interactions.map((it, i) => (
-                  <li key={i} className="rounded-lg border border-border p-3 text-sm">
-                    <p className="font-semibold">{it.drug}</p>
-                    <p className="text-muted">{it.interaction}</p>
-                  </li>
-                ))}
-              </ul>
-              <p className="text-sm text-muted mt-3">{out.data.alternative_suggestion}</p>
+              <div className="flex items-center gap-2 mb-2">
+                <Badge tone={out.data.severity === "high" ? "danger" : out.data.severity === "moderate" ? "warning" : "success"}>{out.data.severity}</Badge>
+                <span className="text-xs text-muted">{t("intel_drug_source")}{out.data.source ? ` · ${out.data.source}` : ""}</span>
+              </div>
+              {out.data.interactions.length === 0 ? (
+                <p className="text-sm text-muted">No interactions reported in openFDA for this drug.</p>
+              ) : (
+                <ul className="mt-1 space-y-2">
+                  {out.data.interactions.map((it, i) => (
+                    <li key={i} className="rounded-lg border border-border p-3 text-sm">
+                      <p className="font-semibold">{it.drug}</p>
+                      <p className="text-muted">{it.interaction}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {out.data.alternative_suggestion && (
+                <p className="text-sm text-muted mt-3">{out.data.alternative_suggestion}</p>
+              )}
             </div>
           )}
         </Card>

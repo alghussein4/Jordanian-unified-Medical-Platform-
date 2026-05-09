@@ -7,6 +7,7 @@ from .models import (
     Donor,
     FamilyConsentPackage,
     LivingDonorApplication,
+    LivingDonorProfile,
     LivingDonorWorkup,
     Match,
     TransplantReadinessScore,
@@ -142,6 +143,20 @@ class BrainDeathConfirmationSerializer(serializers.ModelSerializer):
             "updated_at",
         )
 
+    def validate(self, attrs):
+        instance = getattr(self, "instance", None)
+        n1 = attrs.get("confirmed_by_neurologist_1",
+                       getattr(instance, "confirmed_by_neurologist_1", None))
+        n2 = attrs.get("confirmed_by_neurologist_2",
+                       getattr(instance, "confirmed_by_neurologist_2", None))
+        n1_id = getattr(n1, "id", n1)
+        n2_id = getattr(n2, "id", n2)
+        if n1_id and n2_id and n1_id == n2_id:
+            raise serializers.ValidationError({
+                "detail": "Two different neurologists are required — the same user cannot confirm both slots.",
+            })
+        return attrs
+
 
 class LivingDonorWorkupSerializer(serializers.ModelSerializer):
     test_type_label = serializers.CharField(source="get_test_type_display", read_only=True)
@@ -226,3 +241,33 @@ class LivingDonorApplicationSerializer(serializers.ModelSerializer):
                 "Living donors cannot offer both kidneys."
             )
         return value
+
+
+class LivingDonorProfileSerializer(serializers.ModelSerializer):
+    patient_detail = PatientSerializer(source="patient", read_only=True)
+    organ_offered_label = serializers.CharField(source="get_organ_offered_display", read_only=True)
+    status_label = serializers.CharField(source="get_status_display", read_only=True)
+    hospital_name = serializers.CharField(source="hospital.name_en", read_only=True)
+    registered_by_name = serializers.CharField(source="registered_by.full_name", read_only=True)
+
+    class Meta:
+        model = LivingDonorProfile
+        fields = (
+            "id",
+            "patient",
+            "patient_detail",
+            "recipient_name",
+            "recipient_relationship",
+            "organ_offered",
+            "organ_offered_label",
+            "status",
+            "status_label",
+            "notes",
+            "hospital",
+            "hospital_name",
+            "registered_by",
+            "registered_by_name",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = ("hospital", "registered_by")

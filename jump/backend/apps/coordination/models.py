@@ -278,3 +278,58 @@ class LivingDonorWorkup(models.Model):
 
     class Meta:
         ordering = ["test_type"]
+
+
+# ──────────────────────────────────────────────────────────────────────────
+#  Round 4: lightweight Living-Donor Profile (separate from the multi-step
+#  LivingDonorApplication workflow above). This is the simple "register a
+#  living donor in 30 seconds" form available from the new Living Donors
+#  sidebar item.
+# ──────────────────────────────────────────────────────────────────────────
+
+LIVING_DONOR_PROFILE_ORGAN = (
+    ("kidney", "Kidney"),
+    ("liver_partial", "Liver (partial)"),
+)
+
+LIVING_DONOR_PROFILE_STATUS = (
+    ("pending", "Pending review"),
+    ("approved", "Approved"),
+    ("rejected", "Rejected"),
+)
+
+
+class LivingDonorProfile(models.Model):
+    """Quick-register form for a living donor at a hospital."""
+
+    patient = models.ForeignKey(
+        "patients.Patient",
+        on_delete=models.CASCADE,
+        related_name="living_donor_profiles",
+    )
+    recipient_name = models.CharField(max_length=200)
+    recipient_relationship = models.CharField(max_length=80)
+    organ_offered = models.CharField(
+        max_length=24, choices=LIVING_DONOR_PROFILE_ORGAN, default="kidney",
+    )
+    status = models.CharField(
+        max_length=16, choices=LIVING_DONOR_PROFILE_STATUS, default="pending",
+    )
+    notes = models.TextField(blank=True, default="")
+    hospital = models.ForeignKey(
+        "accounts.Hospital",
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="living_donor_profiles",
+    )
+    registered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="registered_living_donor_profiles",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]

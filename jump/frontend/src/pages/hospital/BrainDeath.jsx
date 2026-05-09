@@ -247,7 +247,8 @@ export default function BrainDeath() {
                 onClear={() => clearSlot(1)}
                 meId={user.id}
                 t={t}
-                disabled={!canWrite}
+                disabled={!canWrite || form.confirmed_by_neurologist_2 === user.id}
+                disabledReason={form.confirmed_by_neurologist_2 === user.id ? t("bd_same_user_warn") : null}
               />
               <NeuroSlot
                 num={2}
@@ -257,7 +258,8 @@ export default function BrainDeath() {
                 onClear={() => clearSlot(2)}
                 meId={user.id}
                 t={t}
-                disabled={!canWrite}
+                disabled={!canWrite || form.confirmed_by_neurologist_1 === user.id}
+                disabledReason={form.confirmed_by_neurologist_1 === user.id ? t("bd_same_user_warn") : null}
               />
             </div>
           </Card>
@@ -279,7 +281,7 @@ export default function BrainDeath() {
   );
 }
 
-function NeuroSlot({ num, uname, when, onConfirm, onClear, t, disabled }) {
+function NeuroSlot({ num, uname, when, onConfirm, onClear, t, disabled, disabledReason }) {
   const done = !!uname && !!when;
   return (
     <div className={`rounded-xl border p-3 ${done ? "border-[color-mix(in_oklch,var(--color-success)_30%,transparent)] bg-[color-mix(in_oklch,var(--color-success)_8%,var(--color-surface))]" : "border-border bg-bg"}`}>
@@ -291,12 +293,15 @@ function NeuroSlot({ num, uname, when, onConfirm, onClear, t, disabled }) {
         </div>
         <div className="flex gap-2">
           {done ? (
-            <Button size="sm" variant="ghost" onClick={onClear} disabled={disabled}>{t("bd_clear")}</Button>
+            <Button size="sm" variant="ghost" onClick={onClear} disabled={disabled} title={disabledReason || ""}>{t("bd_clear")}</Button>
           ) : (
-            <Button size="sm" onClick={onConfirm} disabled={disabled}>{t("bd_i_confirm")}</Button>
+            <Button size="sm" onClick={onConfirm} disabled={disabled} title={disabledReason || ""}>{t("bd_i_confirm")}</Button>
           )}
         </div>
       </div>
+      {disabled && disabledReason && (
+        <p className="text-xs text-[var(--color-warning)] mt-2">{disabledReason}</p>
+      )}
     </div>
   );
 }

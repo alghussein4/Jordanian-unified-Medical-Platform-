@@ -15,6 +15,7 @@ from .models import (
     Donor,
     FamilyConsentPackage,
     LivingDonorApplication,
+    LivingDonorProfile,
     LivingDonorWorkup,
     Match,
     TransplantReadinessScore,
@@ -25,11 +26,90 @@ from .serializers import (
     DonorSerializer,
     FamilyConsentPackageSerializer,
     LivingDonorApplicationSerializer,
+    LivingDonorProfileSerializer,
     LivingDonorWorkupSerializer,
     MatchSerializer,
     ReadinessSerializer,
     WaitingListEntrySerializer,
 )
+
+
+_LIVING_DONOR_PROFILE_ALLOWED_ROLES = {
+    "MOH", "DOCTOR", "LAB_TECH", "NURSE",
+    "RADIOLOGIST", "HOSPITAL_COORDINATOR", "NEUROLOGIST",
+}
+
+
+class IsMohOrHospitalStaffForLivingDonorProfile(IsAuthenticated):
+    """Only MoH or one of the six hospital-staff roles may touch
+    LivingDonorProfile rows. Patients (and any unrecognised role) are
+    rejected so the endpoint can never become a self-service form."""
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        return getattr(request.user, "role", None) in _LIVING_DONOR_PROFILE_ALLOWED_ROLES
+
+
+class LivingDonorProfileViewSet(viewsets.ModelViewSet):
+    """Round-4 quick-register form for a living donor (separate from the
+    multi-step LivingDonorApplication workflow). MoH sees all; hospital
+    staff only see profiles registered at their own hospital."""
+
+    serializer_class = LivingDonorProfileSerializer
+    permission_classes = [IsMohOrHospitalStaffForLivingDonorProfile]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = LivingDonorProfile.objects.select_related(
+            "patient", "hospital", "registered_by"
+        ).all()
+        if getattr(user, "role", None) == "MOH":
+            return qs
+        if getattr(user, "hospital_id", None):
+            return qs.filter(hospital=user.hospital)
+        return qs.none()
+
+    def perform_create(self, serializer):
+        user = self.request.user
+        patient = serializer.validated_data.get("patient")
+
+        # Hospital scoping: a non-MoH user may only register a profile for a
+        # patient that belongs to their own hospital. This prevents one
+        # hospital from creating donor records against another hospital's
+        # patient roster (cross-hospital IDOR).
+        if user.role != "MOH":
+            if not getattr(user, "hospital_id", None):
+                raise PermissionDenied("Your account is not assigned to a hospital.")
+            if patient is None or patient.hospital_id != user.hospital_id:
+                raise PermissionDenied(
+                    "You can only register living-donor profiles for patients at your own hospital."
+                )
+            hospital = user.hospital
+            # Non-MoH callers can never create an already-approved/rejected row;
+            # the MoH-only gate in perform_update must be the only path that
+            # advances status. Always force the safe default on create.
+            status_value = "pending"
+        else:
+            hospital = (
+                getattr(user, "hospital", None)
+                or (patient.hospital if patient else None)
+            )
+            status_value = serializer.validated_data.get("status", "pending")
+
+        obj = serializer.save(
+            hospital=hospital, registered_by=user, status=status_value,
+        )
+        record(self.request, "living_donor_profile.create", "LivingDonorProfile", obj.id)
+
+    def perform_update(self, serializer):
+        new_status = self.request.data.get("status")
+        if new_status in ("approved", "rejected") and self.request.user.role != "MOH":
+            raise PermissionDenied(
+                "Only the Ministry of Health can approve or reject a living-donor profile."
+            )
+        obj = serializer.save()
+        record(self.request, "living_donor_profile.update", "LivingDonorProfile", obj.id)
 
 
 class IsMohOrHospitalStaff(IsAuthenticated):

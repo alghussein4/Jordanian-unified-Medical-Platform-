@@ -24,13 +24,32 @@ from apps.patients.models import Patient
 
 DEMO_PASSWORD = "JumpDemo!2026"
 
-NEW_STAFF = [
-    ("nurse@jump.jo",        "Nurse Layla Mansour",         "NURSE"),
-    ("coordinator@jump.jo",  "Coordinator Khaled Awad",     "HOSPITAL_COORDINATOR"),
-    ("radiologist@jump.jo",  "Dr. Hala Khasawneh (Rad.)",   "RADIOLOGIST"),
-    # Round 3: two neurologists at KHMC for the brain-death assignment flow.
-    ("neurologist1@jump.jo", "Dr. Omar Haddad (Neuro.)",    "NEUROLOGIST"),
-    ("neurologist2@jump.jo", "Dr. Sara Tarawneh (Neuro.)",  "NEUROLOGIST"),
+# Round 4: ten named staff accounts. KHMC carries the bulk of demo data;
+# JUH and the MoH coordinator round out the cross-hospital flows.
+KHMC_STAFF = [
+    ("ahmad.nabulsi@jump.jo",  "Dr. Ahmad Nabulsi",           "DOCTOR"),
+    ("hala.khasawneh@jump.jo", "Dr. Hala Khasawneh",          "RADIOLOGIST"),
+    ("layla.mansour@jump.jo",  "Nurse Layla Mansour",         "NURSE"),
+    ("khaled.awad@jump.jo",    "Khaled Awad",                 "HOSPITAL_COORDINATOR"),
+    ("omar.haddad@jump.jo",    "Dr. Omar Haddad",             "NEUROLOGIST"),
+    ("sara.tarawneh@jump.jo",  "Dr. Sara Tarawneh",           "NEUROLOGIST"),
+    ("nour.saleh@jump.jo",     "Nour Saleh",                  "LAB_TECH"),
+]
+JUH_STAFF = [
+    ("rami.qasem@jump.jo",     "Dr. Rami Qasem",              "DOCTOR"),
+    ("lina.barakat@jump.jo",   "Lina Barakat",                "HOSPITAL_COORDINATOR"),
+]
+MOH_STAFF = [
+    ("coordinator.moh@jump.jo", "MoH Coordinator (Amman)",    "MOH"),
+]
+
+# Old generic Round-2/3 emails that are now superseded by the named accounts.
+LEGACY_EMAILS = [
+    "nurse@jump.jo",
+    "coordinator@jump.jo",
+    "radiologist@jump.jo",
+    "neurologist1@jump.jo",
+    "neurologist2@jump.jo",
 ]
 
 
@@ -63,24 +82,38 @@ class Command(BaseCommand):
             self.stderr.write("No hospitals seeded — run seed_hospitals first.")
             return
 
-        # ── 1) Three new hospital-staff users at KHMC ─────────────────────
-        for email, name, role in NEW_STAFF:
-            user, created = User.objects.get_or_create(
-                email=email,
-                defaults={"full_name": name, "role": role, "hospital": khmc, "is_active": True},
-            )
-            if not created:
-                user.full_name = name
-                user.role = role
-                user.hospital = khmc
-                user.is_active = True
-            user.set_password(DEMO_PASSWORD)
-            user.save()
-            self.stdout.write(f"  user {'+' if created else '~'} {email} ({role})")
+        juh = _juh()
+
+        # ── 0) Sweep legacy Round-2/3 generic emails so we don't double up ─
+        deleted = User.objects.filter(email__in=LEGACY_EMAILS).delete()[0]
+        if deleted:
+            self.stdout.write(f"  legacy users deleted: {deleted}")
+
+        # ── 1) Ten named staff accounts ───────────────────────────────────
+        rosters = [(KHMC_STAFF, khmc), (JUH_STAFF, juh), (MOH_STAFF, None)]
+        for roster, hospital in rosters:
+            if hospital is None and any(role != "MOH" for _, _, role in roster):
+                continue
+            for email, name, role in roster:
+                hosp = None if role == "MOH" else hospital
+                user, created = User.objects.get_or_create(
+                    email=email,
+                    defaults={"full_name": name, "role": role, "hospital": hosp, "is_active": True},
+                )
+                if not created:
+                    user.full_name = name
+                    user.role = role
+                    user.hospital = hosp
+                    user.is_active = True
+                user.set_password(DEMO_PASSWORD)
+                user.save()
+                self.stdout.write(f"  user {'+' if created else '~'} {email} ({role})")
 
         # ── 2) MoH multi-hospital assignment ──────────────────────────────
-        moh = _moh_user()
-        juh = _juh()
+        moh = (
+            User.objects.filter(email="coordinator.moh@jump.jo").first()
+            or _moh_user()
+        )
         if moh and juh:
             for h, primary in ((khmc, True), (juh, False)):
                 obj, created = MohHospitalAssignment.objects.get_or_create(
@@ -116,8 +149,8 @@ class Command(BaseCommand):
             self.stdout.write("  living-donor  skipped (need ≥2 patients)")
 
         # ── 4) One in-progress brain-death confirmation ───────────────────
-        n1 = User.objects.filter(email="neurologist1@jump.jo").first()
-        n2 = User.objects.filter(email="neurologist2@jump.jo").first()
+        n1 = User.objects.filter(email="omar.haddad@jump.jo").first()
+        n2 = User.objects.filter(email="sara.tarawneh@jump.jo").first()
         bd_patient = next((p for p in patients if not hasattr(p, "brain_death")), None)
         if bd_patient:
             bd, created = BrainDeathConfirmation.objects.get_or_create(

@@ -24,17 +24,32 @@ jump/
 
 All passwords: `JumpDemo!2026`
 
-| Role                    | Email                    | Sees                                                       |
-| ----------------------- | ------------------------ | ---------------------------------------------------------- |
-| Doctor                  | `doctor@jump.jo`         | Hospital dashboard, patients, records, imaging             |
-| Lab Tech                | `lab@jump.jo`            | Lab results entry                                          |
-| Nurse                   | `nurse@jump.jo`          | Hospital workspace, patient timelines                      |
-| Hospital Coordinator    | `coordinator@jump.jo`    | Living-donor workups, family-consent packages              |
-| Radiologist             | `radiologist@jump.jo`    | Imaging review, viability assessments                      |
-| MoH                     | `moh@jump.jo`            | Coordination console, surveillance, user mgmt, living-donor approvals |
+### King Hussein Medical Center (KHMC)
+| Role                    | Email                          |
+| ----------------------- | ------------------------------ |
+| Doctor                  | `ahmad.nabulsi@jump.jo`        |
+| Radiologist             | `hala.khasawneh@jump.jo`       |
+| Nurse                   | `layla.mansour@jump.jo`        |
+| Hospital Coordinator    | `khaled.awad@jump.jo`          |
+| Neurologist             | `omar.haddad@jump.jo`          |
+| Neurologist             | `sara.tarawneh@jump.jo`        |
+| Lab Tech                | `nour.saleh@jump.jo`           |
+
+### Jordan University Hospital (JUH)
+| Role                    | Email                          |
+| ----------------------- | ------------------------------ |
+| Doctor                  | `rami.qasem@jump.jo`           |
+| Hospital Coordinator    | `lina.barakat@jump.jo`         |
+
+### Ministry of Health
+| Role                    | Email                          |
+| ----------------------- | ------------------------------ |
+| MoH Coordinator         | `coordinator.moh@jump.jo`      |
 
 Run `python manage.py seed_round2_demo` after `seed_hospitals` to create the
-new staff users + sample living-donor / brain-death / notifications data.
+ten named staff accounts + sample living-donor / brain-death / notifications data.
+Legacy generic emails (`nurse@`, `coordinator@`, `radiologist@`,
+`neurologist1@`, `neurologist2@`) are removed by the same command.
 
 ## Running locally
 

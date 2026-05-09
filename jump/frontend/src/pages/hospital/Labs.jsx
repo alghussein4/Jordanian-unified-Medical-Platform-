@@ -26,7 +26,7 @@ export default function Labs() {
 
   return (
     <div>
-      <PageHeader title={t("nav_labs")} subtitle="Hospital lab capacity, blood supply, and surgical readiness." />
+      <PageHeader title={t("nav_capacity")} subtitle="ICU beds, blood supply, and surgical readiness across Jordanian transplant hospitals." />
 
       <Card className="mb-4">
         <h2 className="display text-lg font-semibold mb-3">National blood supply</h2>

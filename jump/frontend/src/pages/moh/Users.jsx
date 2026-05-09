@@ -17,12 +17,13 @@ const ROLE_OPTIONS = [
   { value: "LAB_TECH", labelKey: "users_role_lab" },
   { value: "NURSE", labelKey: "users_role_nurse" },
   { value: "RADIOLOGIST", labelKey: "users_role_radiologist" },
+  { value: "NEUROLOGIST", labelKey: "users_role_neurologist" },
   { value: "HOSPITAL_COORDINATOR", labelKey: "users_role_coordinator" },
   { value: "MOH", labelKey: "users_role_moh" },
 ];
 
 const HOSPITAL_STAFF_ROLES = new Set([
-  "DOCTOR", "LAB_TECH", "NURSE", "RADIOLOGIST", "HOSPITAL_COORDINATOR",
+  "DOCTOR", "LAB_TECH", "NURSE", "RADIOLOGIST", "NEUROLOGIST", "HOSPITAL_COORDINATOR",
 ]);
 
 const ROLE_TONE = {
@@ -174,7 +175,7 @@ export default function Users() {
     <div>
       <PageHeader
         title={t("users_title")}
-        subtitle={t("users_sub")}
+        subtitle={`${t("users_sub")} ${t("users_role_locked_note")}`}
         right={
           <Button onClick={openForm}>
             <Icon.Plus /> {t("users_new")}
@@ -372,9 +373,9 @@ export default function Users() {
                       <td className="px-4 py-3">
                         <select
                           value={u.role}
-                          disabled={isSelf}
-                          onChange={(e) => changeRole(u, e.target.value)}
-                          className="!py-1.5 !text-sm !rounded-lg w-36"
+                          disabled
+                          title={t("users_role_locked_note")}
+                          className="!py-1.5 !text-sm !rounded-lg w-36 opacity-80 cursor-not-allowed"
                         >
                           {ROLE_OPTIONS.map((r) => (
                             <option key={r.value} value={r.value}>
