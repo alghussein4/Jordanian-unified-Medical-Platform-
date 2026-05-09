@@ -4,6 +4,7 @@ from .views import (
     DocumentViewSet,
     generate_patient_file_view,
     generate_viability,
+    import_patient_file_view,
     viability_for_patient,
 )
 
@@ -15,4 +16,5 @@ urlpatterns = [
     path("viability/generate", generate_viability),
     path("viability/<int:patient_id>", viability_for_patient),
     path("patient-file/generate/", generate_patient_file_view),
+    path("patient-file/import/", import_patient_file_view),
 ]

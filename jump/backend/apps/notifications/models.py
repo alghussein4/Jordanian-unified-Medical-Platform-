@@ -17,6 +17,7 @@ TRIGGER_EVENTS = (
     ("living_donor_moh_rejected",   "Living donor MoH rejected"),
     ("new_donor_registered_portal", "New donor registered via portal"),
     ("patient_file_generated",      "Patient file AI-generated"),
+    ("neurologist_assessment_requested", "Neurologist assessment requested"),
 )
 
 

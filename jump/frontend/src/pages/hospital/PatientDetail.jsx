@@ -4,6 +4,7 @@ import { api } from "../../lib/api";
 import { Card, BloodPill, Badge, PageHeader, Button, LoadingBlock } from "../../components/UI";
 import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
+import { useAuth } from "../../lib/auth";
 import { fmtDate, fmtDateTime } from "../../lib/format";
 
 const TABS = [
@@ -46,6 +47,8 @@ const DONOR_STATUS_TONE = {
 export default function PatientDetail() {
   const { id } = useParams();
   const { t } = useT();
+  const { user } = useAuth();
+  const [showAssign, setShowAssign] = useState(false);
   const [patient, setPatient] = useState(null);
   const [docs, setDocs] = useState([]);
   const [viability, setViability] = useState([]);
@@ -315,6 +318,14 @@ export default function PatientDetail() {
         </Card>
       )}
 
+      {showAssign && (
+        <AssignNeurologistsModal
+          patient={patient}
+          onClose={() => setShowAssign(false)}
+          onAssigned={async () => { setShowAssign(false); await refresh(); }}
+        />
+      )}
+
       {tab === "donor" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <Card padded>
@@ -334,10 +345,23 @@ export default function PatientDetail() {
           <Card padded>
             <div className="flex items-center justify-between mb-3">
               <h3 className="font-semibold">{t("pd_brain_death")}</h3>
-              <Button size="sm" to={`/app/brain-death/${patient.id}`}>
-                {brainDeath ? t("pd_open_bd") : t("pd_start_bd")}
-              </Button>
+              <div className="flex gap-2">
+                {!patient.brain_death_assessment_locked &&
+                 (user?.role === "DOCTOR" || user?.role === "HOSPITAL_COORDINATOR") && (
+                  <Button size="sm" variant="secondary" onClick={() => setShowAssign(true)}>
+                    {t("bd_initiate_btn")}
+                  </Button>
+                )}
+                <Button size="sm" to={`/app/brain-death/${patient.id}`}>
+                  {brainDeath ? t("pd_open_bd") : t("pd_start_bd")}
+                </Button>
+              </div>
             </div>
+            {patient.brain_death_assessment_locked && (
+              <p className="text-xs text-[var(--teal)] mb-2">
+                {t("bd_locked_banner")} ({patient.assigned_neurologist_1_name} · {patient.assigned_neurologist_2_name})
+              </p>
+            )}
             {!brainDeath ? (
               <p className="text-sm text-muted">{t("pd_no_bd")}</p>
             ) : (
@@ -357,6 +381,93 @@ export default function PatientDetail() {
           </Card>
         </div>
       )}
+    </div>
+  );
+}
+
+function AssignNeurologistsModal({ patient, onClose, onAssigned }) {
+  const { t } = useT();
+  const [neurologists, setNeurologists] = useState([]);
+  const [n1, setN1] = useState("");
+  const [n2, setN2] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    // The /accounts/users/ endpoint is MoH-only; fall back to a small public
+    // hospital-scoped neurologist list. In practice the seed pre-creates two
+    // neurologists at KHMC, so the doctor seeded there will see both.
+    api.get("/accounts/neurologists/")
+      .then((r) => setNeurologists(r.data || []))
+      .catch(() => setNeurologists([]))
+      .finally(() => setLoading(false));
+  }, []);
+
+  async function submit() {
+    setErr("");
+    if (!n1 || !n2 || n1 === n2) {
+      setErr("Please pick two different neurologists.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.post("/coordination/brain-death/assign-neurologists/", {
+        patient_id: patient.id,
+        neurologist_1_id: Number(n1),
+        neurologist_2_id: Number(n2),
+      });
+      await onAssigned();
+    } catch (e) {
+      setErr(e?.response?.data?.detail || "Failed to assign neurologists.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={onClose}>
+      <Card className="w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
+        <h3 className="display text-lg font-semibold mb-1">{t("bd_initiate_title")}</h3>
+        <p className="text-xs text-muted mb-4">{t("bd_assign_help")}</p>
+        {loading ? (
+          <LoadingBlock />
+        ) : neurologists.length === 0 ? (
+          <p className="text-sm text-[var(--color-warning)]">{t("bd_no_neurologists")}</p>
+        ) : (
+          <div className="grid gap-3">
+            <div>
+              <label>{t("bd_assign_n1")}</label>
+              <select value={n1} onChange={(e) => setN1(e.target.value)}>
+                <option value="">— {t("bd_assign_pick")} —</option>
+                {neurologists.map((u) => (
+                  <option key={u.id} value={u.id} disabled={String(u.id) === String(n2)}>
+                    {u.full_name} · {u.email}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label>{t("bd_assign_n2")}</label>
+              <select value={n2} onChange={(e) => setN2(e.target.value)}>
+                <option value="">— {t("bd_assign_pick")} —</option>
+                {neurologists.map((u) => (
+                  <option key={u.id} value={u.id} disabled={String(u.id) === String(n1)}>
+                    {u.full_name} · {u.email}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
+        {err && <p className="text-sm text-[var(--color-danger)] mt-3">{err}</p>}
+        <div className="flex justify-end gap-2 mt-5">
+          <Button variant="ghost" onClick={onClose}>{t("cancel")}</Button>
+          <Button onClick={submit} disabled={busy || neurologists.length === 0}>
+            {busy ? t("loading") : t("bd_assign_submit")}
+          </Button>
+        </div>
+      </Card>
     </div>
   );
 }

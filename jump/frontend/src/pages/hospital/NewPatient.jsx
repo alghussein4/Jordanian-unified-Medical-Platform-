@@ -3,6 +3,11 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { Card, Button, PageHeader } from "../../components/UI";
 import { useT } from "../../lib/i18n";
+import {
+  validateNationalId, validateEnglishName, validateArabicName,
+  validateDob, nidKeyDown, enNameKeyDown, arNameKeyDown, dateKeyDown,
+  todayISO,
+} from "../../lib/validate";
 
 const BLOOD = ["O+","O-","A+","A-","B+","B-","AB+","AB-"];
 const GOVS = ["Amman","Irbid","Zarqa","Aqaba","Mafraq","Balqa","Karak","Madaba","Jerash","Ajloun","Tafilah","Ma'an"];
@@ -14,11 +19,24 @@ export default function NewPatient() {
     national_id: "", full_name_en: "", full_name_ar: "",
     dob: "", blood_type: "O+", sex: "M", governorate: "Amman",
   });
+  const [errors, setErrors] = useState({});
   const [err, setErr] = useState("");
   const [saving, setSaving] = useState(false);
 
+  function runValidation() {
+    return {
+      national_id: validateNationalId(form.national_id),
+      full_name_en: validateEnglishName(form.full_name_en),
+      full_name_ar: validateArabicName(form.full_name_ar),
+      dob: validateDob(form.dob),
+    };
+  }
+
   async function submit(e) {
     e.preventDefault();
+    const v = runValidation();
+    setErrors(v);
+    if (Object.values(v).some(Boolean)) return;
     setSaving(true); setErr("");
     try {
       await api.post("/patients/", form);
@@ -28,6 +46,8 @@ export default function NewPatient() {
     } finally { setSaving(false); }
   }
 
+  const Err = ({ msg }) => msg ? <p className="text-xs text-[var(--color-danger)] mt-1">{msg}</p> : null;
+
   return (
     <div>
       <PageHeader title={t("patients_new")} subtitle="Add a new patient to your hospital's roster." />
@@ -35,19 +55,48 @@ export default function NewPatient() {
         <form onSubmit={submit} className="grid md:grid-cols-2 gap-4">
           <div>
             <label>National ID</label>
-            <input value={form.national_id} onChange={(e)=>setForm({...form, national_id: e.target.value})} required />
+            <input
+              value={form.national_id}
+              maxLength={10}
+              inputMode="numeric"
+              onKeyDown={nidKeyDown}
+              onChange={(e)=>setForm({...form, national_id: e.target.value})}
+              required
+            />
+            <Err msg={errors.national_id} />
           </div>
           <div>
             <label>Date of birth</label>
-            <input type="date" value={form.dob} onChange={(e)=>setForm({...form, dob: e.target.value})} required />
+            <input
+              type="date"
+              value={form.dob}
+              max={todayISO()}
+              onKeyDown={dateKeyDown}
+              onChange={(e)=>setForm({...form, dob: e.target.value})}
+              required
+            />
+            <Err msg={errors.dob} />
           </div>
           <div>
             <label>Full name (English)</label>
-            <input value={form.full_name_en} onChange={(e)=>setForm({...form, full_name_en: e.target.value})} required />
+            <input
+              value={form.full_name_en}
+              onKeyDown={enNameKeyDown}
+              onChange={(e)=>setForm({...form, full_name_en: e.target.value})}
+              required
+            />
+            <Err msg={errors.full_name_en} />
           </div>
           <div>
             <label>الاسم الكامل (Arabic)</label>
-            <input dir="rtl" className="ar" value={form.full_name_ar} onChange={(e)=>setForm({...form, full_name_ar: e.target.value})} />
+            <input
+              dir="rtl"
+              className="ar"
+              value={form.full_name_ar}
+              onKeyDown={arNameKeyDown}
+              onChange={(e)=>setForm({...form, full_name_ar: e.target.value})}
+            />
+            <Err msg={errors.full_name_ar} />
           </div>
           <div>
             <label>Blood type</label>

@@ -4,6 +4,11 @@ import axios from "axios";
 import { useT } from "../../lib/i18n";
 import { Button, Card, Badge } from "../../components/UI";
 import { Icon } from "../../components/Icons";
+import {
+  validateNationalId, validateEnglishName, validateArabicName,
+  validateEmail, validateDob, validateOrgans,
+  nidKeyDown, dateKeyDown, todayISO,
+} from "../../lib/validate";
 
 const ORGAN_LIST = ["heart","liver","kidney","lungs","pancreas","cornea"];
 
@@ -17,6 +22,7 @@ export default function Register() {
   // can view the card.
   const [submitted, setSubmitted] = useState(null);
   const [error, setError] = useState("");
+  const [errors, setErrors] = useState({});
   const [form, setForm] = useState({
     national_id: "", full_name: "", email: "", dob: "",
     organs_pledged: ["heart","liver","kidney","lungs","pancreas","cornea"],
@@ -29,7 +35,32 @@ export default function Register() {
   const next = () => setStep((s) => Math.min(3, s + 1));
   const back = () => setStep((s) => Math.max(0, s - 1));
 
+  function validateName(v) {
+    // Public donor name accepts English OR Arabic letters.
+    const enErr = validateEnglishName(v);
+    if (!enErr) return null;
+    const arErr = validateArabicName(v);
+    if (!arErr) return null;
+    return "Name must contain only English or Arabic letters";
+  }
+
+  function runValidation() {
+    return {
+      national_id: validateNationalId(form.national_id),
+      full_name: validateName(form.full_name),
+      email: validateEmail(form.email),
+      dob: validateDob(form.dob),
+      organs_pledged: validateOrgans(form.organs_pledged),
+    };
+  }
+
   const submit = async () => {
+    const v = runValidation();
+    setErrors(v);
+    if (Object.values(v).some(Boolean)) {
+      setError(Object.values(v).find(Boolean));
+      return;
+    }
     setSubmitting(true);
     setError("");
     try {
@@ -91,19 +122,36 @@ export default function Register() {
           <div className="grid md:grid-cols-2 gap-4">
             <div>
               <label>National ID</label>
-              <input value={form.national_id} onChange={(e)=>setForm({...form, national_id: e.target.value})} placeholder="9871234567" />
+              <input
+                value={form.national_id}
+                maxLength={10}
+                inputMode="numeric"
+                onKeyDown={nidKeyDown}
+                onChange={(e)=>setForm({...form, national_id: e.target.value})}
+                placeholder="9871234567"
+              />
+              {errors.national_id && <p className="text-xs text-[var(--color-danger)] mt-1">{errors.national_id}</p>}
             </div>
             <div>
               <label>Full name</label>
               <input value={form.full_name} onChange={(e)=>setForm({...form, full_name: e.target.value})} placeholder="Yousef Al-Khatib" />
+              {errors.full_name && <p className="text-xs text-[var(--color-danger)] mt-1">{errors.full_name}</p>}
             </div>
             <div>
               <label>Email</label>
               <input type="email" value={form.email} onChange={(e)=>setForm({...form, email: e.target.value})} placeholder="you@example.jo" />
+              {errors.email && <p className="text-xs text-[var(--color-danger)] mt-1">{errors.email}</p>}
             </div>
             <div>
               <label>Date of birth</label>
-              <input type="date" value={form.dob} onChange={(e)=>setForm({...form, dob: e.target.value})} />
+              <input
+                type="date"
+                value={form.dob}
+                max={todayISO()}
+                onKeyDown={dateKeyDown}
+                onChange={(e)=>setForm({...form, dob: e.target.value})}
+              />
+              {errors.dob && <p className="text-xs text-[var(--color-danger)] mt-1">{errors.dob}</p>}
             </div>
           </div>
         )}

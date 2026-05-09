@@ -1,5 +1,10 @@
 from rest_framework import serializers
 from .models import DonorRegistration, PortalFAQ
+from apps.patients.serializers import (
+    validate_arabic_name,
+    validate_english_name,
+    validate_national_id,
+)
 
 
 class DonorRegistrationSerializer(serializers.ModelSerializer):
@@ -25,6 +30,17 @@ class DonorRegistrationSerializer(serializers.ModelSerializer):
             "family_email",
         )
         read_only_fields = ("signed_at", "qr_token")
+
+    # Round 3 field validators — applied at the public portal boundary.
+    def validate_national_id(self, v):
+        return validate_national_id(v)
+
+    def validate_full_name(self, v):
+        # Public donor full_name accepts either English OR Arabic letters.
+        try:
+            return validate_english_name(v)
+        except serializers.ValidationError:
+            return validate_arabic_name(v)
 
 
 class DonorCardSerializer(serializers.ModelSerializer):

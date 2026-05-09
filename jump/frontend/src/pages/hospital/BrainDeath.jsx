@@ -6,9 +6,9 @@ import { Icon } from "../../components/Icons";
 import { useAuth } from "../../lib/auth";
 import { useT } from "../../lib/i18n";
 import { fmtDateTime } from "../../lib/format";
+import { dateKeyDown } from "../../lib/validate";
 
 function isoNow() {
-  // local datetime-ish ISO without trailing Z (suitable for datetime-local inputs)
   const d = new Date();
   d.setMilliseconds(0);
   const off = d.getTimezoneOffset();
@@ -116,7 +116,6 @@ export default function BrainDeath() {
         setRecordId(r.data.id);
       }
       setSavedFlag(true);
-      // refresh to pick up server-derived state (is_complete, etc.)
       await load();
     } catch (e) {
       const data = e?.response?.data;
@@ -128,6 +127,13 @@ export default function BrainDeath() {
 
   if (loading) return <div className="p-6"><LoadingBlock /></div>;
   if (!patient) return <Card><p className="text-sm text-muted">{err}</p></Card>;
+
+  // Round 3: lock state — derive who can write.
+  const locked = !!patient.brain_death_assessment_locked;
+  const assignedIds = [patient.assigned_neurologist_1, patient.assigned_neurologist_2].filter(Boolean);
+  const isAssignedNeurologist = assignedIds.includes(user.id);
+  const canWrite = !locked || isAssignedNeurologist || user.role === "MOH";
+  const lockedReadOnly = locked && !canWrite;
 
   const stepDone = {
     gcs: form.gcs_score !== null && Number(form.gcs_score) <= 8,
@@ -150,12 +156,31 @@ export default function BrainDeath() {
         right={
           <div className="flex gap-2">
             <Button variant="ghost" onClick={() => nav(`/app/patients/${patientId}`)}>{t("back")}</Button>
-            <Button onClick={save} disabled={saving}>
-              {saving ? t("loading") : <>{recordId ? t("bd_update") : t("bd_create")} <Icon.Check /></>}
-            </Button>
+            {canWrite && (
+              <Button onClick={save} disabled={saving}>
+                {saving ? t("loading") : <>{recordId ? t("bd_update") : t("bd_create")} <Icon.Check /></>}
+              </Button>
+            )}
           </div>
         }
       />
+
+      {locked && (
+        <Card className="mb-4 border-[color-mix(in_oklch,var(--teal)_45%,transparent)] bg-[color-mix(in_oklch,var(--teal)_8%,var(--color-surface))]">
+          <p className="text-sm font-semibold">{t("bd_locked_banner")}</p>
+          <p className="text-xs text-muted mt-1">
+            {t("bd_locked_assigned")}: {patient.assigned_neurologist_1_name || `User #${patient.assigned_neurologist_1}`}
+            {" · "}
+            {patient.assigned_neurologist_2_name || `User #${patient.assigned_neurologist_2}`}
+          </p>
+          {lockedReadOnly && (
+            <p className="text-sm text-[var(--color-warning)] mt-2">{t("bd_unauthorised")}</p>
+          )}
+          {isAssignedNeurologist && !allDone && (
+            <p className="text-sm text-[var(--teal)] mt-2">{t("bd_neuro_can_edit")}</p>
+          )}
+        </Card>
+      )}
 
       {savedFlag && (
         <Card className="mb-4 border-[color-mix(in_oklch,var(--color-success)_45%,transparent)]">
@@ -167,89 +192,94 @@ export default function BrainDeath() {
         <Card className="mb-4 text-sm text-[var(--color-warning)]">{t("bd_same_user_warn")}</Card>
       )}
 
-      <div className="grid lg:grid-cols-2 gap-4">
-        <Card>
-          <h3 className="font-semibold mb-3">{t("bd_clinical")}</h3>
-          <div className="grid sm:grid-cols-2 gap-4">
-            <div>
-              <label>{t("bd_gcs")}</label>
-              <input
-                type="number" min="3" max="15"
-                value={form.gcs_score ?? ""}
-                onChange={(e) => setForm({ ...form, gcs_score: e.target.value })}
-              />
-              <p className="text-xs text-muted mt-1">{t("bd_gcs_hint")}</p>
+      <fieldset disabled={!canWrite} className={!canWrite ? "opacity-70" : ""}>
+        <div className="grid lg:grid-cols-2 gap-4">
+          <Card>
+            <h3 className="font-semibold mb-3">{t("bd_clinical")}</h3>
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <label>{t("bd_gcs")}</label>
+                <input
+                  type="number" min="3" max="15"
+                  value={form.gcs_score ?? ""}
+                  onChange={(e) => setForm({ ...form, gcs_score: e.target.value })}
+                />
+                <p className="text-xs text-muted mt-1">{t("bd_gcs_hint")}</p>
+              </div>
+              <div>
+                <label>{t("bd_apnea")}</label>
+                <select value={form.apnea_test_result} onChange={(e) => setForm({ ...form, apnea_test_result: e.target.value })}>
+                  <option value="pending">Pending</option>
+                  <option value="pass">Pass</option>
+                  <option value="fail">Fail</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label>{t("bd_certifying_hospital")}</label>
+                <select
+                  value={form.certifying_hospital || ""}
+                  onChange={(e) => setForm({ ...form, certifying_hospital: e.target.value ? Number(e.target.value) : null })}
+                >
+                  <option value="">— Select hospital —</option>
+                  {hospitals.map((h) => <option key={h.id} value={h.id}>{h.name_en} · {h.governorate}</option>)}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label>{t("bd_declaration_time")}</label>
+                <input
+                  type="datetime-local"
+                  value={form.time_of_declaration || ""}
+                  onKeyDown={dateKeyDown}
+                  onChange={(e) => setForm({ ...form, time_of_declaration: e.target.value || null })}
+                />
+              </div>
             </div>
-            <div>
-              <label>{t("bd_apnea")}</label>
-              <select value={form.apnea_test_result} onChange={(e) => setForm({ ...form, apnea_test_result: e.target.value })}>
-                <option value="pending">Pending</option>
-                <option value="pass">Pass</option>
-                <option value="fail">Fail</option>
-              </select>
-            </div>
-            <div className="sm:col-span-2">
-              <label>{t("bd_certifying_hospital")}</label>
-              <select
-                value={form.certifying_hospital || ""}
-                onChange={(e) => setForm({ ...form, certifying_hospital: e.target.value ? Number(e.target.value) : null })}
-              >
-                <option value="">— Select hospital —</option>
-                {hospitals.map((h) => <option key={h.id} value={h.id}>{h.name_en} · {h.governorate}</option>)}
-              </select>
-            </div>
-            <div className="sm:col-span-2">
-              <label>{t("bd_declaration_time")}</label>
-              <input
-                type="datetime-local"
-                value={form.time_of_declaration || ""}
-                onChange={(e) => setForm({ ...form, time_of_declaration: e.target.value || null })}
-              />
-            </div>
-          </div>
-        </Card>
+          </Card>
 
-        <Card>
-          <h3 className="font-semibold mb-3">{t("bd_two_neuro")}</h3>
-          <div className="space-y-3">
-            <NeuroSlot
-              num={1}
-              uname={form.confirmed_by_neurologist_1 ? (form.confirmed_by_neurologist_1 === user.id ? user.full_name : `User #${form.confirmed_by_neurologist_1}`) : null}
-              when={form.confirmed_at_1}
-              onConfirm={() => confirmAs(1)}
-              onClear={() => clearSlot(1)}
-              meId={user.id}
-              t={t}
-            />
-            <NeuroSlot
-              num={2}
-              uname={form.confirmed_by_neurologist_2 ? (form.confirmed_by_neurologist_2 === user.id ? user.full_name : `User #${form.confirmed_by_neurologist_2}`) : null}
-              when={form.confirmed_at_2}
-              onConfirm={() => confirmAs(2)}
-              onClear={() => clearSlot(2)}
-              meId={user.id}
-              t={t}
-            />
-          </div>
-        </Card>
+          <Card>
+            <h3 className="font-semibold mb-3">{t("bd_two_neuro")}</h3>
+            <div className="space-y-3">
+              <NeuroSlot
+                num={1}
+                uname={form.confirmed_by_neurologist_1 ? (form.confirmed_by_neurologist_1 === user.id ? user.full_name : (patient.assigned_neurologist_1_name && form.confirmed_by_neurologist_1 === patient.assigned_neurologist_1 ? patient.assigned_neurologist_1_name : `User #${form.confirmed_by_neurologist_1}`)) : null}
+                when={form.confirmed_at_1}
+                onConfirm={() => confirmAs(1)}
+                onClear={() => clearSlot(1)}
+                meId={user.id}
+                t={t}
+                disabled={!canWrite}
+              />
+              <NeuroSlot
+                num={2}
+                uname={form.confirmed_by_neurologist_2 ? (form.confirmed_by_neurologist_2 === user.id ? user.full_name : (patient.assigned_neurologist_2_name && form.confirmed_by_neurologist_2 === patient.assigned_neurologist_2 ? patient.assigned_neurologist_2_name : `User #${form.confirmed_by_neurologist_2}`)) : null}
+                when={form.confirmed_at_2}
+                onConfirm={() => confirmAs(2)}
+                onClear={() => clearSlot(2)}
+                meId={user.id}
+                t={t}
+                disabled={!canWrite}
+              />
+            </div>
+          </Card>
 
-        <Card className="lg:col-span-2">
-          <h3 className="font-semibold mb-3">{t("bd_checklist")}</h3>
-          <ul className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            <ChecklistItem ok={stepDone.gcs} label={t("bd_step_gcs")} />
-            <ChecklistItem ok={stepDone.apnea} label={t("bd_step_apnea")} />
-            <ChecklistItem ok={stepDone.n1} label={t("bd_step_n1")} />
-            <ChecklistItem ok={stepDone.n2} label={t("bd_step_n2")} />
-            <ChecklistItem ok={stepDone.declaration} label={t("bd_step_declaration")} />
-            <ChecklistItem ok={allDone} label={t("bd_step_complete")} />
-          </ul>
-        </Card>
-      </div>
+          <Card className="lg:col-span-2">
+            <h3 className="font-semibold mb-3">{t("bd_checklist")}</h3>
+            <ul className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              <ChecklistItem ok={stepDone.gcs} label={t("bd_step_gcs")} />
+              <ChecklistItem ok={stepDone.apnea} label={t("bd_step_apnea")} />
+              <ChecklistItem ok={stepDone.n1} label={t("bd_step_n1")} />
+              <ChecklistItem ok={stepDone.n2} label={t("bd_step_n2")} />
+              <ChecklistItem ok={stepDone.declaration} label={t("bd_step_declaration")} />
+              <ChecklistItem ok={allDone} label={t("bd_step_complete")} />
+            </ul>
+          </Card>
+        </div>
+      </fieldset>
     </div>
   );
 }
 
-function NeuroSlot({ num, uname, when, onConfirm, onClear, t }) {
+function NeuroSlot({ num, uname, when, onConfirm, onClear, t, disabled }) {
   const done = !!uname && !!when;
   return (
     <div className={`rounded-xl border p-3 ${done ? "border-[color-mix(in_oklch,var(--color-success)_30%,transparent)] bg-[color-mix(in_oklch,var(--color-success)_8%,var(--color-surface))]" : "border-border bg-bg"}`}>
@@ -261,9 +291,9 @@ function NeuroSlot({ num, uname, when, onConfirm, onClear, t }) {
         </div>
         <div className="flex gap-2">
           {done ? (
-            <Button size="sm" variant="ghost" onClick={onClear}>{t("bd_clear")}</Button>
+            <Button size="sm" variant="ghost" onClick={onClear} disabled={disabled}>{t("bd_clear")}</Button>
           ) : (
-            <Button size="sm" onClick={onConfirm}>{t("bd_i_confirm")}</Button>
+            <Button size="sm" onClick={onConfirm} disabled={disabled}>{t("bd_i_confirm")}</Button>
           )}
         </div>
       </div>

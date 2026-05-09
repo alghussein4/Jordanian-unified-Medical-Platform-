@@ -4,6 +4,7 @@ import { api } from "../../lib/api";
 import { Card, Button, PageHeader, Badge } from "../../components/UI";
 import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
+import { enNameKeyDown, validateEnglishName } from "../../lib/validate";
 
 const ORGANS = ["heart", "liver", "kidney", "lungs", "pancreas", "cornea"];
 const LIVING_ORGANS = ["kidney", "liver"];
@@ -338,9 +339,13 @@ function LivingDonorWizard({ onBack }) {
                   <label>{t("living_relationship")}</label>
                   <input
                     value={form.relationship_to_recipient}
+                    onKeyDown={enNameKeyDown}
                     onChange={(e) => setForm({ ...form, relationship_to_recipient: e.target.value })}
                     placeholder="e.g. Spouse, Sibling, Parent"
                   />
+                  {form.relationship_to_recipient && validateEnglishName(form.relationship_to_recipient) && (
+                    <p className="text-xs text-[var(--color-danger)] mt-1">{validateEnglishName(form.relationship_to_recipient)}</p>
+                  )}
                 </div>
               </>
             )}

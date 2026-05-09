@@ -4,7 +4,6 @@ import axios from "axios";
 
 import { useAuth } from "../../lib/auth";
 import { useT } from "../../lib/i18n";
-import { useTheme } from "../../lib/theme";
 import { Icon } from "../../components/Icons";
 
 const ROLES = [
@@ -19,7 +18,6 @@ const APP_VERSION = "v2.4.1 · 2026";
 export default function Landing() {
   const { user, login } = useAuth();
   const { t, lang, setLang } = useT();
-  const { theme, toggle } = useTheme();
   const nav = useNavigate();
 
   const [role, setRole] = useState("DOCTOR");
@@ -195,13 +193,6 @@ export default function Landing() {
               aria-label="toggle language"
             >
               {lang.toUpperCase()}
-            </button>
-            <button
-              onClick={toggle}
-              className="rounded-xl border border-border p-2 hover:bg-elevated"
-              aria-label="toggle theme"
-            >
-              {theme === "dark" ? <Icon.Sun /> : <Icon.Moon />}
             </button>
           </div>
 

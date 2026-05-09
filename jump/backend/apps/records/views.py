@@ -416,3 +416,96 @@ def generate_patient_file_view(request):
     )
     payload["document_ids"] = document_ids
     return Response(payload, status=201)
+
+
+# ──────────────────────────────────────────────────────────────────────────
+#  Round 3: drag-and-drop patient file import (no patient_id required)
+# ──────────────────────────────────────────────────────────────────────────
+
+ALLOWED_IMPORT_TYPES = {
+    "application/pdf",
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+}
+ALLOWED_IMPORT_EXT = (".pdf", ".jpg", ".jpeg", ".png")
+IMPORT_MAX_BYTES = 10 * 1024 * 1024  # also enforced by DATA_UPLOAD_MAX_MEMORY_SIZE
+
+
+@api_view(["POST"])
+@permission_classes([IsMohOrHospitalStaff])
+def import_patient_file_view(request):
+    """POST /api/v1/records/patient-file/import/
+
+    Drag-and-drop entry point: extracts demographics + medical alerts from a
+    single PDF/JPG/PNG. Looks up the national_id against existing patients +
+    pre-registered donor portal entries, and returns a structured payload the
+    frontend uses to render a review modal:
+
+    ``{ extracted: {...}, medical_alerts: [...], existing_patient_id: int|null,
+        is_pre_registered_donor: bool, organs_pledged: [...] }``
+    """
+    f = request.FILES.get("file")
+    if not f:
+        return Response({"detail": "file is required"}, status=400)
+
+    name = (getattr(f, "name", "") or "").lower()
+    ctype = (getattr(f, "content_type", "") or "").lower()
+    size = getattr(f, "size", 0) or 0
+    if size > IMPORT_MAX_BYTES:
+        return Response({"detail": "File exceeds the 10MB limit."}, status=413)
+    if ctype and ctype not in ALLOWED_IMPORT_TYPES and not name.endswith(ALLOWED_IMPORT_EXT):
+        return Response({"detail": "Only PDF, JPG and PNG files are accepted."}, status=415)
+    if not ctype and not name.endswith(ALLOWED_IMPORT_EXT):
+        return Response({"detail": "Only PDF, JPG and PNG files are accepted."}, status=415)
+
+    # Build mock extracted demographics from the canned MOCK_FIELDS.
+    extracted = {k: v for k, v, _ in MOCK_FIELDS}
+    demographics = {
+        "national_id": extracted.get("national_id", ""),
+        "full_name_en": extracted.get("patient_name", ""),
+        "dob": extracted.get("date_of_birth", ""),
+        "blood_type": extracted.get("blood_type", "O+"),
+        "primary_diagnosis": extracted.get("primary_diagnosis", ""),
+    }
+    labs = [
+        {"key": k, "value": v}
+        for k, v in extracted.items()
+        if k not in ("patient_name", "national_id", "date_of_birth",
+                     "blood_type", "primary_diagnosis", "admission_date")
+    ]
+    medical_alerts = [
+        {"severity": "high", "message": "Brainstem haemorrhage on admission imaging — donor candidate."},
+        {"severity": "medium", "message": "Hemoglobin 12.4 g/dL within range; recheck in 24h."},
+    ]
+
+    # Cross-reference national_id with existing patients (scoped) and donor portal.
+    existing_patient_id = None
+    is_pre_registered_donor = False
+    organs_pledged = []
+    nid = demographics["national_id"]
+    if nid:
+        qs = Patient.objects.filter(national_id=nid)
+        if request.user.role != "MOH":
+            qs = qs.filter(hospital=request.user.hospital) if request.user.hospital_id else qs.none()
+        existing = qs.first()
+        if existing:
+            existing_patient_id = existing.id
+        try:
+            from apps.portal.models import DonorRegistration
+            reg = DonorRegistration.objects.filter(national_id=nid).order_by("-id").first()
+            if reg:
+                is_pre_registered_donor = True
+                organs_pledged = list(reg.organs_pledged or [])
+        except Exception:
+            pass
+
+    return Response({
+        "extracted": demographics,
+        "labs": labs,
+        "medical_alerts": medical_alerts,
+        "existing_patient_id": existing_patient_id,
+        "is_pre_registered_donor": is_pre_registered_donor,
+        "organs_pledged": organs_pledged,
+        "filename": getattr(f, "name", ""),
+    }, status=200)

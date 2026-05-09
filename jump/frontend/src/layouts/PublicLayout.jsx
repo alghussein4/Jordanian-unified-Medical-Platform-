@@ -1,11 +1,9 @@
 import { Link, Outlet } from "react-router-dom";
 import { Icon } from "../components/Icons";
 import { useT } from "../lib/i18n";
-import { useTheme } from "../lib/theme";
 
 export function PublicLayout() {
   const { t, lang, setLang } = useT();
-  const { theme, toggle } = useTheme();
   return (
     <div className="min-h-screen bg-bg text-text">
       <header className="border-b border-border bg-bg/70 backdrop-blur sticky top-0 z-30">
@@ -23,9 +21,6 @@ export function PublicLayout() {
               {t("login_btn")}
             </Link>
             <button onClick={() => setLang(lang === "en" ? "ar" : "en")} className="rounded-xl border border-border px-2 py-1 mono text-xs hover:bg-elevated">{lang.toUpperCase()}</button>
-            <button onClick={toggle} className="rounded-xl border border-border p-2 hover:bg-elevated">
-              {theme === "dark" ? <Icon.Sun /> : <Icon.Moon />}
-            </button>
           </nav>
         </div>
       </header>

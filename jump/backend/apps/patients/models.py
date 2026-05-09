@@ -49,6 +49,23 @@ class Patient(models.Model):
     # ("This patient is a registered organ donor") on the patient detail.
     is_pre_registered_donor = models.BooleanField(default=False)
     pre_registration_qr_token = models.CharField(max_length=64, blank=True, default="")
+    # Round 3: brain-death assessment lock. Once a doctor or hospital
+    # coordinator assigns two neurologists, only those two users may write
+    # to the patient's BrainDeathConfirmation record. The lock auto-clears
+    # when the confirmation is marked is_complete.
+    brain_death_assessment_locked = models.BooleanField(default=False)
+    assigned_neurologist_1 = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="brain_death_assignments_as_n1",
+    )
+    assigned_neurologist_2 = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="brain_death_assignments_as_n2",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

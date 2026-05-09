@@ -75,6 +75,30 @@ class RegisterView(generics.CreateAPIView):
         return Response(out, status=status.HTTP_201_CREATED)
 
 
+class NeurologistsAtMyHospitalView(generics.ListAPIView):
+    """List active NEUROLOGIST users at the caller's hospital.
+
+    Round 3: doctors/coordinators use this to populate the
+    "Initiate brain-death protocol" assignment modal. MoH callers see
+    every neurologist (filterable by hospital).
+    """
+
+    serializer_class = UserSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        u = self.request.user
+        qs = User.objects.filter(role="NEUROLOGIST", is_active=True).order_by("full_name")
+        hospital_id = self.request.query_params.get("hospital")
+        if u.role == "MOH":
+            if hospital_id:
+                qs = qs.filter(hospital_id=hospital_id)
+            return qs
+        if not u.hospital_id:
+            return User.objects.none()
+        return qs.filter(hospital=u.hospital)
+
+
 class MohHospitalAssignmentListView(generics.ListAPIView):
     """Read-only list of (MoH coordinator → hospital) assignments. MoH-only."""
 

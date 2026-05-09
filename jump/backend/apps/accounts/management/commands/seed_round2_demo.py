@@ -28,6 +28,9 @@ NEW_STAFF = [
     ("nurse@jump.jo",        "Nurse Layla Mansour",         "NURSE"),
     ("coordinator@jump.jo",  "Coordinator Khaled Awad",     "HOSPITAL_COORDINATOR"),
     ("radiologist@jump.jo",  "Dr. Hala Khasawneh (Rad.)",   "RADIOLOGIST"),
+    # Round 3: two neurologists at KHMC for the brain-death assignment flow.
+    ("neurologist1@jump.jo", "Dr. Omar Haddad (Neuro.)",    "NEUROLOGIST"),
+    ("neurologist2@jump.jo", "Dr. Sara Tarawneh (Neuro.)",  "NEUROLOGIST"),
 ]
 
 
@@ -113,6 +116,8 @@ class Command(BaseCommand):
             self.stdout.write("  living-donor  skipped (need ≥2 patients)")
 
         # ── 4) One in-progress brain-death confirmation ───────────────────
+        n1 = User.objects.filter(email="neurologist1@jump.jo").first()
+        n2 = User.objects.filter(email="neurologist2@jump.jo").first()
         bd_patient = next((p for p in patients if not hasattr(p, "brain_death")), None)
         if bd_patient:
             bd, created = BrainDeathConfirmation.objects.get_or_create(
@@ -120,12 +125,22 @@ class Command(BaseCommand):
                 defaults={
                     "gcs_score": 3,
                     "apnea_test_result": "pass",
-                    "confirmed_by_neurologist_1": doctor,
+                    "confirmed_by_neurologist_1": n1 or doctor,
                     "confirmed_at_1": timezone.now() - timedelta(hours=2),
                     "certifying_hospital": khmc,
                 },
             )
             self.stdout.write(f"  brain-death {'+' if created else '~'} patient#{bd_patient.id}")
+            # Round 3: lock the assessment to the two seeded neurologists.
+            if n1 and n2:
+                bd_patient.assigned_neurologist_1 = n1
+                bd_patient.assigned_neurologist_2 = n2
+                bd_patient.brain_death_assessment_locked = True
+                bd_patient.save(update_fields=[
+                    "assigned_neurologist_1", "assigned_neurologist_2",
+                    "brain_death_assessment_locked",
+                ])
+                self.stdout.write(f"  brain-death  locked to {n1.email} + {n2.email}")
             if bd_patient.donor_status in ("not_donor", ""):
                 bd_patient.donor_status = "brain_death_suspected"
                 bd_patient.save(update_fields=["donor_status"])

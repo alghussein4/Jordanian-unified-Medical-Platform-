@@ -1,10 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { Card, BloodPill, Badge, PageHeader, Button, LoadingBlock } from "../../components/UI";
 import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
 import { fmtDate } from "../../lib/format";
+
+const ALLOWED = [".pdf", ".jpg", ".jpeg", ".png"];
+const ALLOWED_MIME = ["application/pdf", "image/jpeg", "image/jpg", "image/png"];
+const MAX_BYTES = 10 * 1024 * 1024;
 
 export default function Patients() {
   const { t } = useT();
@@ -13,16 +17,97 @@ export default function Patients() {
   const [q, setQ] = useState("");
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    api.get("/patients/").then((r) => setPatients(Array.isArray(r.data) ? r.data : r.data.results || [])).finally(()=>setLoading(false));
-  }, []);
+  // Import state
+  const fileInputRef = useRef(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importErr, setImportErr] = useState("");
+  const [imported, setImported] = useState(null);  // payload from backend
+  const [showReview, setShowReview] = useState(false);
+  const [showDup, setShowDup] = useState(false);
+  const [creating, setCreating] = useState(false);
+
+  function refresh() {
+    setLoading(true);
+    api.get("/patients/")
+      .then((r) => setPatients(Array.isArray(r.data) ? r.data : r.data.results || []))
+      .finally(() => setLoading(false));
+  }
+  useEffect(refresh, []);
 
   const filtered = useMemo(() => {
-    const t = q.toLowerCase();
+    const term = q.toLowerCase();
     return patients.filter((p) =>
-      !t || p.full_name_en.toLowerCase().includes(t) || p.national_id.includes(t) || p.full_name_ar.includes(t)
+      !term || p.full_name_en.toLowerCase().includes(term) || p.national_id.includes(term) || (p.full_name_ar || "").includes(term)
     );
   }, [patients, q]);
+
+  async function handleFile(file) {
+    setImportErr("");
+    if (!file) return;
+    const name = (file.name || "").toLowerCase();
+    const okExt = ALLOWED.some((e) => name.endsWith(e));
+    const okMime = !file.type || ALLOWED_MIME.includes(file.type);
+    if (!okExt || !okMime) {
+      setImportErr(t("import_err_type"));
+      return;
+    }
+    if (file.size > MAX_BYTES) {
+      setImportErr(t("import_err_size"));
+      return;
+    }
+    setImporting(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const { data } = await api.post("/records/patient-file/import/", fd, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setImported(data);
+      if (data.existing_patient_id) {
+        setShowDup(true);
+      } else {
+        setShowReview(true);
+      }
+    } catch (e) {
+      setImportErr(e?.response?.data?.detail || t("import_err_generic"));
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  function onDrop(e) {
+    e.preventDefault();
+    setDragOver(false);
+    const file = e.dataTransfer.files?.[0];
+    handleFile(file);
+  }
+
+  async function createFromImport() {
+    if (!imported) return;
+    setCreating(true);
+    try {
+      const ext = imported.extracted || {};
+      const payload = {
+        national_id: ext.national_id,
+        full_name_en: ext.full_name_en || "Imported Patient",
+        full_name_ar: ext.full_name_en || "مستورد",
+        dob: ext.dob || "1980-01-01",
+        blood_type: ext.blood_type || "O+",
+        sex: "M",
+        governorate: "Amman",
+      };
+      const { data } = await api.post("/patients/", payload);
+      setShowReview(false);
+      setShowDup(false);
+      setImported(null);
+      navigate(`/app/patients/${data.id}`);
+    } catch (e) {
+      setImportErr(e?.response?.data?.detail || JSON.stringify(e?.response?.data || {}));
+    } finally {
+      setCreating(false);
+    }
+  }
 
   return (
     <div>
@@ -31,6 +116,35 @@ export default function Patients() {
         subtitle={`${patients.length} patients on file`}
         right={<Button to="/app/patients/new"><Icon.Plus /> {t("patients_new")}</Button>}
       />
+
+      {/* Drag-and-drop import zone */}
+      <div
+        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={onDrop}
+        onClick={() => fileInputRef.current?.click()}
+        className={`mb-4 cursor-pointer rounded-2xl border-2 border-dashed p-6 text-center transition
+          ${dragOver
+            ? "border-[var(--color-primary)] bg-[color-mix(in_oklch,var(--color-primary)_10%,var(--color-surface))]"
+            : "border-border bg-surface hover:border-[color-mix(in_oklch,var(--color-primary)_50%,transparent)]"}`}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          className="hidden"
+          accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+          onChange={(e) => handleFile(e.target.files?.[0])}
+        />
+        {importing ? (
+          <p className="text-sm text-muted">{t("import_processing")}</p>
+        ) : (
+          <>
+            <p className="font-semibold">{t("import_drop_title")}</p>
+            <p className="text-xs text-muted mt-1">{t("import_drop_sub")} {t("import_or_browse")}</p>
+          </>
+        )}
+        {importErr && <p className="text-sm text-[var(--color-danger)] mt-2">{importErr}</p>}
+      </div>
 
       <Card padded={false}>
         <div className="p-4 border-b border-border">
@@ -99,6 +213,80 @@ export default function Patients() {
           </div>
         )}
       </Card>
+
+      {/* Duplicate-NID modal */}
+      {showDup && imported && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => setShowDup(false)}>
+          <Card className="w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
+            <h3 className="display text-lg font-semibold mb-1">{t("import_existing_title")}</h3>
+            <p className="text-xs text-muted mb-4">{t("import_existing_sub")}</p>
+            <div className="rounded-xl border border-border bg-bg p-3 text-sm">
+              <p><span className="text-muted">National ID:</span> <span className="mono">{imported.extracted?.national_id}</span></p>
+              <p><span className="text-muted">Name:</span> {imported.extracted?.full_name_en}</p>
+            </div>
+            <div className="flex justify-end gap-2 mt-5">
+              <Button variant="ghost" onClick={() => { setShowDup(false); setImported(null); }}>{t("cancel")}</Button>
+              <Button variant="secondary" onClick={() => { setShowDup(false); setShowReview(true); }}>
+                {t("import_create_new")}
+              </Button>
+              <Button onClick={() => navigate(`/app/patients/${imported.existing_patient_id}`)}>
+                {t("import_open_existing")}
+              </Button>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* Review modal */}
+      {showReview && imported && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => setShowReview(false)}>
+          <Card className="w-full max-w-2xl" onClick={(e) => e.stopPropagation()}>
+            <h3 className="display text-lg font-semibold mb-3">{t("import_review_title")}</h3>
+            <div className="grid sm:grid-cols-2 gap-3 text-sm">
+              <Field k="National ID" v={imported.extracted?.national_id} mono />
+              <Field k="Full name" v={imported.extracted?.full_name_en} />
+              <Field k="Date of birth" v={imported.extracted?.dob} />
+              <Field k="Blood type" v={imported.extracted?.blood_type} />
+              <Field k="Primary diagnosis" v={imported.extracted?.primary_diagnosis} wide />
+            </div>
+            {imported.is_pre_registered_donor && (
+              <div className="mt-3 rounded-xl border border-[color-mix(in_oklch,var(--color-success)_30%,transparent)] bg-[color-mix(in_oklch,var(--color-success)_8%,var(--color-surface))] p-3 text-sm">
+                <p className="font-semibold text-[var(--color-success)]">Pre-registered organ donor</p>
+                <p className="text-xs text-muted mt-1">Organs pledged: {(imported.organs_pledged || []).join(", ") || "—"}</p>
+              </div>
+            )}
+            {imported.medical_alerts?.length > 0 && (
+              <div className="mt-3">
+                <p className="text-sm font-semibold mb-2">{t("import_alerts")}</p>
+                <ul className="space-y-1">
+                  {imported.medical_alerts.map((a, i) => (
+                    <li key={i} className="text-sm rounded-lg border border-[color-mix(in_oklch,var(--color-warning)_30%,transparent)] bg-[color-mix(in_oklch,var(--color-warning)_8%,var(--color-surface))] px-3 py-2">
+                      <Badge tone={a.severity === "high" ? "danger" : "warning"} className="mr-2">{a.severity}</Badge>
+                      {a.message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {importErr && <p className="text-sm text-[var(--color-danger)] mt-3">{importErr}</p>}
+            <div className="flex justify-end gap-2 mt-5">
+              <Button variant="ghost" onClick={() => { setShowReview(false); setImported(null); }}>{t("cancel")}</Button>
+              <Button onClick={createFromImport} disabled={creating}>
+                {creating ? t("loading") : t("import_confirm_create")}
+              </Button>
+            </div>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Field({ k, v, mono, wide }) {
+  return (
+    <div className={wide ? "sm:col-span-2" : ""}>
+      <p className="text-xs text-muted">{k}</p>
+      <p className={mono ? "mono" : ""}>{v || "—"}</p>
     </div>
   );
 }

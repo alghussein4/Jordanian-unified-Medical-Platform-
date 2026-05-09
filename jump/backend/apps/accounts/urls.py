@@ -7,6 +7,7 @@ from .views import (
     LoginView,
     MeView,
     MohHospitalAssignmentListView,
+    NeurologistsAtMyHospitalView,
     RegisterView,
     ThrottledTokenRefreshView,
 )
@@ -24,6 +25,11 @@ urlpatterns = [
         "accounts/moh-assignments/",
         MohHospitalAssignmentListView.as_view(),
         name="moh-assignments-list",
+    ),
+    path(
+        "accounts/neurologists/",
+        NeurologistsAtMyHospitalView.as_view(),
+        name="neurologists-list",
     ),
     path("", include(router.urls)),
 ]

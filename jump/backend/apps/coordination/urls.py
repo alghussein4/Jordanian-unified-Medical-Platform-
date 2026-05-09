@@ -8,6 +8,7 @@ from .views import (
     LivingDonorApplicationViewSet,
     MatchViewSet,
     WaitingListView,
+    assign_neurologists,
     generate_family_consent,
     readiness_for_match,
 )
@@ -29,6 +30,11 @@ urlpatterns = [
         "brain-death/by-patient/<int:patient_id>/",
         BrainDeathByPatientView.as_view(),
         name="brain-death-by-patient",
+    ),
+    path(
+        "brain-death/assign-neurologists/",
+        assign_neurologists,
+        name="brain-death-assign-neurologists",
     ),
     path("", include(router.urls)),
 ]

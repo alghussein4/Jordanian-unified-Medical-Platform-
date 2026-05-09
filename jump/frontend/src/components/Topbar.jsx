@@ -1,13 +1,11 @@
 import { Icon } from "./Icons";
 import { useAuth } from "../lib/auth";
-import { useTheme } from "../lib/theme";
 import { useT } from "../lib/i18n";
 import { Badge } from "./UI";
 import { NotificationsBell } from "./NotificationsBell";
 
 export function Topbar() {
   const { user } = useAuth();
-  const { theme, toggle } = useTheme();
   const { lang, setLang } = useT();
 
   return (
@@ -32,13 +30,6 @@ export function Topbar() {
           >
             <Icon.Globe />
             <span className="mono">{lang.toUpperCase()}</span>
-          </button>
-          <button
-            onClick={toggle}
-            title="Toggle theme"
-            className="inline-flex items-center justify-center rounded-xl border border-border p-2 hover:bg-elevated"
-          >
-            {theme === "dark" ? <Icon.Sun /> : <Icon.Moon />}
           </button>
         </div>
       </div>

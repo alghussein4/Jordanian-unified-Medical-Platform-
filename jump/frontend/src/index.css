@@ -17,9 +17,7 @@ body {
   font-family: "Plus Jakarta Sans", system-ui, sans-serif;
 }
 
-/* Arabic typography — IBM Plex Sans Arabic for body
-   (used by IBM, Saudi & UAE government portals; clean, modern, official),
-   Noto Naskh Arabic for display headings (more traditional, ceremonial). */
+/* Arabic typography */
 html[lang="ar"] body, html[lang="ar"] .ar {
   font-family: "IBM Plex Sans Arabic", "Plus Jakarta Sans", "Segoe UI", sans-serif;
   font-feature-settings: "kern", "liga", "calt";
@@ -30,64 +28,96 @@ html[lang="ar"] h4, html[lang="ar"] .display {
   letter-spacing: 0;
 }
 
-/* Headings use display font */
 h1, h2, h3, h4, .display {
   font-family: "Outfit", "Plus Jakarta Sans", sans-serif;
   letter-spacing: -0.01em;
 }
 
-/* Numerical/monotype */
 .mono, code, kbd, pre {
   font-family: "JetBrains Mono", ui-monospace, monospace;
 }
 
-/* Scrollbar (dark) */
+/* Scrollbar */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--color-border); border-radius: 6px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--color-elevated); }
 
-/* Form inputs styling baseline.
-   Use the page background colour (rather than the card surface) so inputs
-   sit visually "inset" inside cards in dark mode and don't appear as
-   bright rectangles against the rest of the UI. */
-input[type="text"], input[type="email"], input[type="password"],
-input[type="date"], input[type="number"], input[type="tel"], select, textarea {
-  background: var(--color-bg);
-  border: 1px solid var(--color-border);
-  color: var(--color-text);
+/* ── Round-3 input base reset ──────────────────────────────────────
+   Force every input/select/textarea to the dark surface. The
+   `!important` flags beat both browser defaults AND the Tailwind
+   forms plugin so we never get a white box. Checkboxes and radios
+   are excluded so accent-color still applies. */
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not([type="color"]),
+select,
+textarea {
+  background-color: var(--bg-input) !important;
+  color: var(--text-hi) !important;
+  border: 1px solid var(--border-subtle);
   border-radius: 0.625rem;
   padding: 0.625rem 0.875rem;
   width: 100%;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 
-input:focus, select:focus, textarea:focus {
-  outline: none;
-  border-color: var(--color-primary);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--color-primary) 24%, transparent);
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not([type="color"]):focus,
+select:focus,
+textarea:focus {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--teal-soft);
 }
 
-/* Native date-picker indicator: keep it visible against the new dark
-   input background by inverting it in dark mode. */
-.dark input[type="date"]::-webkit-calendar-picker-indicator {
+/* Browser autofill — keep dark */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active {
+  -webkit-box-shadow: 0 0 0 9999px var(--bg-input) inset !important;
+  -webkit-text-fill-color: var(--text-hi) !important;
+  caret-color: var(--text-hi);
+  transition: background-color 9999s ease-in-out 0s;
+}
+
+/* Date / time picker icon */
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator,
+input[type="time"]::-webkit-calendar-picker-indicator,
+input[type="month"]::-webkit-calendar-picker-indicator {
   filter: invert(0.85);
   opacity: 0.7;
   cursor: pointer;
 }
-.dark input[type="date"]::-webkit-calendar-picker-indicator:hover {
+input[type="date"]::-webkit-calendar-picker-indicator:hover,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
   opacity: 1;
 }
 
-/* Browser autofill in Chrome paints its own background; pin it to our
-   token so an autofilled field doesn't suddenly become a yellow box. */
-input:-webkit-autofill,
-input:-webkit-autofill:hover,
-input:-webkit-autofill:focus {
-  -webkit-text-fill-color: var(--color-text);
-  -webkit-box-shadow: 0 0 0 1000px var(--color-bg) inset;
-  caret-color: var(--color-text);
-  transition: background-color 5000s ease-in-out 0s;
+/* Custom dropdown arrow on <select> */
+select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%2394a3b8' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 12px center !important;
+  padding-right: 36px !important;
+}
+html[dir="rtl"] select {
+  background-position: left 12px center !important;
+  padding-right: 0.875rem !important;
+  padding-left: 36px !important;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-dim);
+}
+
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 label {
@@ -105,8 +135,8 @@ label {
   border: 1px solid var(--color-border);
 }
 
-/* Map tiles slightly desaturated in dark */
-html.dark .leaflet-tile {
+/* Map tiles slightly desaturated */
+.leaflet-tile {
   filter: brightness(0.7) contrast(1.05) saturate(0.85);
 }
 

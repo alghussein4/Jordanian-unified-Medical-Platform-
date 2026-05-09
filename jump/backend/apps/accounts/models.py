@@ -63,6 +63,7 @@ ROLE_CHOICES = (
     ("LAB_TECH", "Lab Technician"),
     ("NURSE", "Nurse"),
     ("RADIOLOGIST", "Radiologist"),
+    ("NEUROLOGIST", "Neurologist"),
     ("HOSPITAL_COORDINATOR", "Hospital Transplant Coordinator"),
     ("MOH", "Ministry of Health Coordinator"),
     ("PATIENT", "Patient"),
@@ -71,7 +72,8 @@ ROLE_CHOICES = (
 # Hospital-staff roles that must be associated with a Hospital at creation
 # time and are subject to hospital scoping in querysets.
 HOSPITAL_STAFF_ROLES = {
-    "DOCTOR", "LAB_TECH", "NURSE", "RADIOLOGIST", "HOSPITAL_COORDINATOR",
+    "DOCTOR", "LAB_TECH", "NURSE", "RADIOLOGIST", "NEUROLOGIST",
+    "HOSPITAL_COORDINATOR",
 }
 
 

@@ -1,6 +1,40 @@
+import re
+
 from rest_framework import serializers
 
 from .models import MedicalHistoryEntry, Patient
+
+
+# ── Round 3: shared field validators ──────────────────────────────────────
+RX_NID = re.compile(r"^\d{10}$")
+RX_EN  = re.compile(r"^[A-Za-z\s\-']+$")
+RX_AR  = re.compile(r"^[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\s]+$")
+
+
+def validate_national_id(value):
+    if not value or not RX_NID.match(str(value)):
+        raise serializers.ValidationError(
+            "National ID must be exactly 10 digits."
+        )
+    return value
+
+
+def validate_english_name(value):
+    if not value or not RX_EN.match(value.strip()):
+        raise serializers.ValidationError(
+            "English name must contain only English letters, spaces, hyphens or apostrophes."
+        )
+    return value
+
+
+def validate_arabic_name(value):
+    if not value:
+        return value  # Arabic name is optional on Patient
+    if not RX_AR.match(value.strip()):
+        raise serializers.ValidationError(
+            "Arabic name must contain only Arabic characters."
+        )
+    return value
 
 
 class MedicalHistoryEntrySerializer(serializers.ModelSerializer):
@@ -11,10 +45,14 @@ class MedicalHistoryEntrySerializer(serializers.ModelSerializer):
 
 class PatientSerializer(serializers.ModelSerializer):
     history_count = serializers.SerializerMethodField()
-    # Round 2: surface donor-pathway flags + the pre-registered alert payload
-    # so the frontend can render a green banner without a second round trip.
     pre_registered_donor_alert = serializers.SerializerMethodField()
     organs_pledged = serializers.SerializerMethodField()
+    assigned_neurologist_1_name = serializers.CharField(
+        source="assigned_neurologist_1.full_name", read_only=True
+    )
+    assigned_neurologist_2_name = serializers.CharField(
+        source="assigned_neurologist_2.full_name", read_only=True
+    )
 
     class Meta:
         model = Patient
@@ -32,9 +70,29 @@ class PatientSerializer(serializers.ModelSerializer):
             "pre_registration_qr_token",
             "pre_registered_donor_alert",
             "organs_pledged",
+            "brain_death_assessment_locked",
+            "assigned_neurologist_1",
+            "assigned_neurologist_1_name",
+            "assigned_neurologist_2",
+            "assigned_neurologist_2_name",
             "created_at",
             "history_count",
         )
+        read_only_fields = (
+            "brain_death_assessment_locked",
+            "assigned_neurologist_1",
+            "assigned_neurologist_2",
+        )
+
+    # ── Round 3 field validators ──────────────────────────────────────
+    def validate_national_id(self, v):
+        return validate_national_id(v)
+
+    def validate_full_name_en(self, v):
+        return validate_english_name(v)
+
+    def validate_full_name_ar(self, v):
+        return validate_arabic_name(v)
 
     def get_history_count(self, obj):
         return obj.history.count()
@@ -45,8 +103,6 @@ class PatientSerializer(serializers.ModelSerializer):
     def get_organs_pledged(self, obj):
         if not obj.is_pre_registered_donor:
             return []
-        # Look up the matching public-portal donor registration by national_id.
-        # Imported lazily to avoid an app-loading cycle.
         try:
             from apps.portal.models import DonorRegistration
         except Exception:

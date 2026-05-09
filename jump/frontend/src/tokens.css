@@ -1,3 +1,6 @@
+/* JUMP design tokens — dark only.
+   The light theme was removed in Round 3 (the platform is always dark). */
+
 :root {
   /* Brand */
   --color-primary:      oklch(0.74 0.15 158);   /* Jordanian green */
@@ -9,24 +12,21 @@
   --color-warning:      oklch(0.83 0.16 85);
   --color-danger:       oklch(0.66 0.22 28);
   --color-critical:     oklch(0.62 0.27 25);
-}
 
-/* DARK THEME (default) */
-html.dark {
+  /* Surfaces (dark) */
   --color-bg:           oklch(0.16 0.012 252);
   --color-surface:      oklch(0.21 0.014 252);
   --color-elevated:     oklch(0.25 0.015 252);
   --color-border:       oklch(0.32 0.012 252);
   --color-text:         oklch(0.96 0.005 252);
   --color-text-muted:   oklch(0.72 0.012 252);
-}
 
-/* LIGHT THEME */
-html.light {
-  --color-bg:           oklch(0.985 0.005 252);
-  --color-surface:      oklch(1 0 0);
-  --color-elevated:     oklch(0.97 0.005 252);
-  --color-border:       oklch(0.90 0.008 252);
-  --color-text:         oklch(0.18 0.014 252);
-  --color-text-muted:   oklch(0.46 0.014 252);
+  /* Round-3 spec aliases (used by input/validation CSS) */
+  --bg-input:           var(--color-bg);
+  --text-hi:            var(--color-text);
+  --text-dim:           var(--color-text-muted);
+  --border-subtle:      var(--color-border);
+  --teal:               var(--color-primary);
+  --teal-soft:          color-mix(in oklch, var(--color-primary) 22%, transparent);
+  --red:                var(--color-danger);
 }

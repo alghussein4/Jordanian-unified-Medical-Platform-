@@ -400,29 +400,148 @@ class BrainDeathConfirmationViewSet(viewsets.ModelViewSet):
         record(self.request, "brain_death.create", "BrainDeathConfirmation", bd.id)
 
     def perform_update(self, serializer):
-        # Lock the patient and certifying_hospital fields on update — the
-        # original record's scope must not be reassigned to a patient outside
-        # the caller's hospital.
+        # Round 3: enforce the assessment lock. If the patient's
+        # brain_death_assessment_locked flag is true, only the two assigned
+        # neurologists may PATCH the record.
         original = serializer.instance
+        patient = original.patient
+        user = self.request.user
+        if patient.brain_death_assessment_locked:
+            allowed_ids = {
+                patient.assigned_neurologist_1_id,
+                patient.assigned_neurologist_2_id,
+            }
+            if user.id not in allowed_ids:
+                raise PermissionDenied(
+                    "This brain-death assessment is locked to the two assigned neurologists."
+                )
+
         validated = serializer.validated_data
         if "patient" in validated and validated["patient"].pk != original.patient_id:
             raise PermissionDenied("Cannot reassign a brain-death record to a different patient.")
         if "certifying_hospital" in validated and validated["certifying_hospital"].pk != original.certifying_hospital_id:
             raise PermissionDenied("Cannot reassign a brain-death record to a different hospital.")
+
         bd = serializer.save()
         self._maybe_advance_donor_status(bd)
         record(self.request, "brain_death.update", "BrainDeathConfirmation", bd.id)
 
     @staticmethod
     def _maybe_advance_donor_status(bd):
-        """Auto-advance the patient's donor_status when the checklist completes."""
+        """Auto-advance the patient's donor_status when the checklist completes.
+
+        Round 3: also clears the assessment lock and notifies the
+        coordinator + originally-requesting doctor that the verdict is in.
+        """
         if bd.is_complete and bd.patient.donor_status not in (
             "brain_death_confirmed", "family_approached", "family_consented",
             "organs_assessed", "submitted_to_moh", "moh_approved",
             "harvest_in_progress", "organs_procured", "case_closed",
         ):
             bd.patient.donor_status = "brain_death_confirmed"
-            bd.patient.save(update_fields=["donor_status"])
+            bd.patient.brain_death_assessment_locked = False
+            bd.patient.save(update_fields=["donor_status", "brain_death_assessment_locked"])
+            try:
+                hospital = bd.patient.hospital
+                recipients = (
+                    notify.role_at(hospital, "HOSPITAL_COORDINATOR")
+                    + notify.doctors_at(hospital)
+                )
+                if bd.patient.assigned_neurologist_1_id:
+                    recipients.append(bd.patient.assigned_neurologist_1)
+                if bd.patient.assigned_neurologist_2_id:
+                    recipients.append(bd.patient.assigned_neurologist_2)
+                notify.send_to_many(
+                    "donor_case_submitted_to_moh", recipients,
+                    case_id=bd.patient_id, case_type="patient",
+                    extra_context={"event": "brain_death_confirmed"},
+                )
+            except Exception:
+                pass
+
+
+@api_view(["POST"])
+@permission_classes([IsMohOrHospitalStaff])
+def assign_neurologists(request):
+    """POST /api/v1/coordination/brain-death/assign-neurologists/
+
+    Body: ``{"patient_id": <int>, "neurologist_1_id": <int>, "neurologist_2_id": <int>}``
+
+    Locks the patient's brain-death assessment to the two neurologists. Only
+    DOCTOR / HOSPITAL_COORDINATOR (or MoH) may call this. Both users must
+    have role NEUROLOGIST and (when the caller is hospital staff) belong to
+    the caller's hospital.
+    """
+    user = request.user
+    if user.role not in ("DOCTOR", "HOSPITAL_COORDINATOR", "MOH"):
+        raise PermissionDenied(
+            "Only doctors or hospital coordinators may assign neurologists."
+        )
+
+    pid = request.data.get("patient_id")
+    n1_id = request.data.get("neurologist_1_id")
+    n2_id = request.data.get("neurologist_2_id")
+    if not (pid and n1_id and n2_id):
+        raise ValidationError({
+            "detail": "patient_id, neurologist_1_id and neurologist_2_id are required.",
+        })
+    if int(n1_id) == int(n2_id):
+        raise ValidationError({"detail": "Two distinct neurologists are required."})
+
+    patient = _scoped_patient(user, pid)
+    if not patient:
+        raise PermissionDenied("Patient not found or not in your hospital.")
+
+    from apps.accounts.models import User
+    n_qs = User.objects.filter(id__in=[n1_id, n2_id], role="NEUROLOGIST", is_active=True)
+    if user.role != "MOH" and user.hospital_id:
+        n_qs = n_qs.filter(hospital=user.hospital)
+    found = {u.id: u for u in n_qs}
+    if int(n1_id) not in found or int(n2_id) not in found:
+        raise ValidationError({
+            "detail": "One or both users are not active neurologists at this hospital.",
+        })
+
+    n1 = found[int(n1_id)]
+    n2 = found[int(n2_id)]
+    patient.assigned_neurologist_1 = n1
+    patient.assigned_neurologist_2 = n2
+    patient.brain_death_assessment_locked = True
+    patient.save(update_fields=[
+        "assigned_neurologist_1", "assigned_neurologist_2",
+        "brain_death_assessment_locked",
+    ])
+
+    # Make sure a (possibly empty) BrainDeathConfirmation exists so the
+    # neurologists can immediately load and edit the record.
+    BrainDeathConfirmation.objects.get_or_create(
+        patient=patient,
+        defaults={"certifying_hospital": patient.hospital},
+    )
+
+    record(request, "brain_death.assign_neurologists", "Patient", patient.id, after={
+        "neurologist_1_id": n1.id,
+        "neurologist_2_id": n2.id,
+    })
+
+    try:
+        notify.send_to_many(
+            "neurologist_assessment_requested",
+            [n1, n2],
+            case_id=patient.id, case_type="patient", sender_user=request.user,
+            extra_context={"patient_name": patient.full_name_en},
+        )
+    except Exception:
+        pass
+
+    return Response({
+        "patient_id": patient.id,
+        "brain_death_assessment_locked": True,
+        "assigned_neurologist_1_id": n1.id,
+        "assigned_neurologist_1_name": n1.full_name,
+        "assigned_neurologist_2_id": n2.id,
+        "assigned_neurologist_2_name": n2.full_name,
+    }, status=200)
 
 
 class BrainDeathByPatientView(generics.RetrieveAPIView):
