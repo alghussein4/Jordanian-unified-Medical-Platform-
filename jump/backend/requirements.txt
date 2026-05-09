@@ -9,3 +9,5 @@ qrcode==8.0
 Pillow==12.2.0
 python-dotenv==1.2.2
 anthropic==0.97.0
+gunicorn==21.2.0
+whitenoise==6.7.0
