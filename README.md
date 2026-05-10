@@ -53,14 +53,45 @@ Legacy generic emails (`nurse@`, `coordinator@`, `radiologist@`,
 
 ## Running locally
 
+> **Important:** A fresh clone has an empty database. You **must** run the
+> seed commands below or you will not be able to log in (no users exist).
+
+### Quick start (one command)
+
+Make sure PostgreSQL and Redis are running, then from the repo root:
+
+```bash
+bash scripts/setup-local.sh
+```
+
+This installs Python + Node packages, applies migrations, and seeds the
+hospitals + demo user accounts in one shot. After it finishes, start the
+services in separate terminals:
+
+```bash
+# Terminal 1 — Django API
+cd jump/backend && DJANGO_DEBUG=true python manage.py runserver 0.0.0.0:8000
+
+# Terminal 2 — Celery worker
+cd jump/backend && celery -A jump worker -l info
+
+# Terminal 3 — Celery beat
+cd jump/backend && celery -A jump beat -l info
+
+# Terminal 4 — Frontend
+cd jump/frontend && npm run dev
+```
+
+### Manual setup (if the script does not fit your workflow)
+
 ```bash
 # 1. Postgres + Redis must be running
 # 2. Backend
 cd jump/backend
 pip install -r requirements.txt
 python manage.py migrate
-python manage.py seed_hospitals
-python manage.py seed_round2_demo      # staff users + sample donors + notifications
+python manage.py seed_hospitals          # 12 Jordanian hospitals — REQUIRED
+python manage.py seed_round2_demo        # staff users + sample donors + notifications — REQUIRED
 python manage.py runserver 0.0.0.0:8000
 
 # 3. Celery (separate terminals)
@@ -72,6 +103,19 @@ cd jump/frontend && npm install && npm run dev
 ```
 
 The edge proxy (`node jump/edge-proxy.mjs`) ties everything to a single public port.
+
+### Troubleshooting login
+
+If `python manage.py seed_round2_demo` prints `legacy users deleted: 0`
+and no `user + …@jump.jo (…)` lines, the seed did not run successfully —
+check the Postgres connection and re-run it. You can also verify users
+exist with:
+
+```bash
+cd jump/backend && DJANGO_DEBUG=true python manage.py shell -c "from apps.accounts.models import User; print(User.objects.count(), 'users')"
+```
+
+A healthy install shows around **38 users**.
 
 ## Key features
 

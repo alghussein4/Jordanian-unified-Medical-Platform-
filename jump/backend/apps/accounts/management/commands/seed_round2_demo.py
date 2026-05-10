@@ -79,8 +79,15 @@ class Command(BaseCommand):
     def handle(self, *args, **opts):
         khmc = _khmc()
         if not khmc:
-            self.stderr.write("No hospitals seeded — run seed_hospitals first.")
-            return
+            # Be friendly: auto-run seed_hospitals so a fresh clone gets
+            # everything in one shot, instead of silently bailing.
+            from django.core.management import call_command
+            self.stdout.write("No hospitals found — running seed_hospitals first…")
+            call_command("seed_hospitals")
+            khmc = _khmc()
+            if not khmc:
+                self.stderr.write("seed_hospitals did not create any hospitals; aborting.")
+                return
 
         juh = _juh()
 
