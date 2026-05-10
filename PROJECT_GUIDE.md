@@ -32,22 +32,17 @@ Plus a few helper services: PostgreSQL (database), Redis (queue), Celery
 ```
 /
 ├── jump/             ← all the actual app code lives here
-├── scripts/          ← helper scripts run by the Replit platform
+├── scripts/          ← helper scripts run after code is merged
 ├── attached_assets/  ← documents you uploaded (prompts, screenshots)
 ├── .github/          ← GitHub-related config
 ├── README.md         ← short project intro
 ├── PROJECT.md        ← original product spec
 ├── PROJECT_GUIDE.md  ← this file (the plain-language map)
-├── replit.md         ← project README that Replit's tools read
 ├── requirements.txt  ← Python packages the backend needs
 ├── pyproject.toml    ← Python project metadata
 ├── uv.lock           ← exact pinned versions of Python packages
 ├── .env.example      ← template showing which environment variables exist
-├── .gitignore        ← list of files git should ignore
-├── .replit           ← Replit platform config (workflows, ports)
-├── .replitignore     ← Replit-specific ignore list
-├── replit.nix        ← Nix system packages (Python, Node, Redis…)
-└── skills-lock.json  ← lock file for Replit's agent skills
+└── .gitignore        ← list of files git should ignore
 ```
 
 The two files you'll edit by hand the most are inside `jump/`. Everything else
@@ -284,7 +279,7 @@ Pages are grouped by audience.
 
 | File | Purpose |
 |---|---|
-| `post-merge.sh` | Auto-runs after a Replit task is merged. Applies Django migrations and re-installs frontend dependencies so the merged code keeps working. |
+| `post-merge.sh` | Auto-runs after code is merged in. Applies Django migrations and re-installs frontend dependencies so the merged code keeps working. |
 
 ### 6.2 `attached_assets/`
 
@@ -300,15 +295,10 @@ GitHub workflow definitions (CI). Not required to run the app.
 | File | What it controls |
 |---|---|
 | `requirements.txt` / `pyproject.toml` / `uv.lock` | Which Python packages the backend installs and at which exact versions. |
-| `replit.nix` | System-level packages (Python, Node, Redis) the Replit container provides. |
-| `.replit` | The Replit workflows: which command to run for Django, Vite, Celery, Redis, the edge proxy. Also which port to expose. |
-| `.replitignore` | Files Replit's tooling should skip. |
 | `.env.example` | Template listing every environment variable the app understands (database URL, secret keys, AI keys, etc.). |
 | `.gitignore` | Files git should never track (build output, secrets, attached assets). |
 | `README.md` | Quick "what is this" intro. |
 | `PROJECT.md` | Original product spec / brief. |
-| `replit.md` | High-level technical readme that Replit's tooling reads. |
-| `skills-lock.json` | Internal lock file used by Replit's agent system. |
 
 ---
 
