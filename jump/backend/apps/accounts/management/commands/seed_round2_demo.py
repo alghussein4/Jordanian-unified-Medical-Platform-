@@ -43,6 +43,12 @@ MOH_STAFF = [
     ("coordinator.moh@jump.jo", "MoH Coordinator (Amman)",    "MOH"),
 ]
 
+# Super lab account: full Lab Tech role + Django superuser powers
+# (is_staff=True, is_superuser=True). Useful for the lab team to access
+# Django admin and bypass any per-hospital scoping if ever needed.
+SUPER_LAB_EMAIL = "superlab@jump.jo"
+SUPER_LAB_NAME = "Super Lab Admin"
+
 # Old generic Round-2/3 emails that are now superseded by the named accounts.
 LEGACY_EMAILS = [
     "nurse@jump.jo",
@@ -115,6 +121,30 @@ class Command(BaseCommand):
                 user.set_password(DEMO_PASSWORD)
                 user.save()
                 self.stdout.write(f"  user {'+' if created else '~'} {email} ({role})")
+
+        # ── 1b) Super lab account (Lab Tech + Django superuser) ───────────
+        super_lab, created = User.objects.get_or_create(
+            email=SUPER_LAB_EMAIL,
+            defaults={
+                "full_name": SUPER_LAB_NAME,
+                "role": "LAB_TECH",
+                "hospital": khmc,
+                "is_active": True,
+                "is_staff": True,
+                "is_superuser": True,
+            },
+        )
+        super_lab.full_name = SUPER_LAB_NAME
+        super_lab.role = "LAB_TECH"
+        super_lab.hospital = khmc
+        super_lab.is_active = True
+        super_lab.is_staff = True
+        super_lab.is_superuser = True
+        super_lab.set_password(DEMO_PASSWORD)
+        super_lab.save()
+        self.stdout.write(
+            f"  user {'+' if created else '~'} {SUPER_LAB_EMAIL} (LAB_TECH + superuser)"
+        )
 
         # ── 2) MoH multi-hospital assignment ──────────────────────────────
         moh = (
