@@ -111,7 +111,7 @@ export default function OcrImaging() {
       <div className="rounded-xl border border-border bg-surface-2/40 px-4 py-3 mb-4 text-xs text-muted flex items-start gap-3">
         <span className="mt-0.5 text-primary"><Icon.Info /></span>
         <div>
-          <strong className="text-fg">AI-assisted extraction.</strong> Text is extracted via PaddleOCR. Fields are parsed by regex. Questions are answered by BioMistral-7B (a medical-specialised open-source LLM). This is decision support only — not a diagnostic device. Always confirm with the treating physician.
+          <strong className="text-fg">AI-assisted extraction.</strong> Text is extracted via OCR. Fields are parsed by regex. Questions are answered by a medical-specialised open-source LLM. This is decision support only — not a diagnostic device. Always confirm with the treating physician.
         </div>
       </div>
 
@@ -144,7 +144,7 @@ export default function OcrImaging() {
             <div className="mt-6 pt-5 border-t border-border">
               <h2 className="display text-base font-semibold mb-3">Ask a clinical question</h2>
               <p className="text-xs text-muted mb-3">
-                Powered by BioMistral-7B — a medical LLM trained on PubMed. Searches across all reports for this patient.
+                Powered by a medical-specialised LLM. Searches across all reports for this patient.
               </p>
               <form onSubmit={askQuestion} className="space-y-2">
                 <textarea
@@ -156,7 +156,7 @@ export default function OcrImaging() {
                   maxLength={500}
                 />
                 <Button type="submit" disabled={asking || !question.trim()}>
-                  {asking ? "Thinking…" : "Ask BioMistral"}
+                  {asking ? "Thinking…" : "Ask"}
                 </Button>
               </form>
             </div>
@@ -252,7 +252,7 @@ export default function OcrImaging() {
                   {!answer && !asking && (
                     <p className="text-sm text-muted">Use the "Ask a clinical question" panel on the left to query this patient's reports.</p>
                   )}
-                  {asking && <LoadingBlock label="BioMistral is reading the reports…" />}
+                  {asking && <LoadingBlock label="Reading the reports…" />}
                   {answer && (
                     <div className="space-y-3">
                       <div className="rounded-xl border border-border p-4 bg-surface-2/40">
