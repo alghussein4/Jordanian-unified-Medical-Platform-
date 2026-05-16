@@ -114,7 +114,13 @@ class Relative(models.Model):
 
     class Meta:
         ordering = ["relationship", "full_name"]
-        unique_together = (("patient", "national_id"),)
+        constraints = [
+            models.UniqueConstraint(
+                fields=["patient", "national_id"],
+                condition=~models.Q(national_id=""),
+                name="uniq_relative_patient_nid_when_present",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.full_name} ({self.get_relationship_display()}) — {self.patient}"

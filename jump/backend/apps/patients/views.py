@@ -18,10 +18,17 @@ from apps.common.permissions import IsMoh, IsHospitalStaff, IsPatient
 
 
 class IsMohOrHospitalStaff(IsAuthenticated):
+    """MOH or any hospital staff role.
+
+    Delegates the hospital-staff role set to ``IsHospitalStaff`` so that newly
+    added staff roles (NURSE, RADIOLOGIST, NEUROLOGIST, HOSPITAL_COORDINATOR,
+    etc.) are honored automatically without editing this class.
+    """
+
     def has_permission(self, request, view):
         if not super().has_permission(request, view):
             return False
-        return getattr(request.user, "role", None) in ("MOH", "DOCTOR", "LAB_TECH")
+        return IsMoh().has_permission(request, view) or IsHospitalStaff().has_permission(request, view)
 
 
 class PatientViewSet(viewsets.ModelViewSet):
