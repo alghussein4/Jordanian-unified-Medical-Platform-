@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from pgvector.django import VectorField
 
 DOC_KIND = (
     ("prescription", "Prescription"),
@@ -39,6 +40,14 @@ class Document(models.Model):
     ocr_started_at = models.DateTimeField(null=True, blank=True)
     ocr_completed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    # Added by OCR + RAG feature
+    raw_text = models.TextField(blank=True, default="")
+    organ_focus = models.CharField(
+        max_length=16,
+        choices=[("kidney", "Kidney"), ("liver", "Liver"), ("other", "Other")],
+        default="other",
+        blank=True,
+    )
 
     class Meta:
         ordering = ["-created_at"]
@@ -70,3 +79,18 @@ class OrganViabilityAssessment(models.Model):
 
     class Meta:
         ordering = ["organ"]
+
+
+class ReportChunk(models.Model):
+    """A 200-word chunk of an OCR'd report, stored with its 768-dim S-PubMedBERT
+    embedding so we can do per-patient semantic retrieval for RAG."""
+    document = models.ForeignKey(
+        Document, on_delete=models.CASCADE, related_name="chunks"
+    )
+    chunk_index = models.IntegerField(default=0)
+    text = models.TextField()
+    embedding = VectorField(dimensions=768)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["chunk_index"]

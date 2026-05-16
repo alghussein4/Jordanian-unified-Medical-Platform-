@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import Document, ExtractedField, ImagingFinding, OrganViabilityAssessment
+from .models import Document, ExtractedField, ImagingFinding, OrganViabilityAssessment, ReportChunk
 
 
 class ExtractedFieldSerializer(serializers.ModelSerializer):
@@ -14,9 +14,16 @@ class ImagingFindingSerializer(serializers.ModelSerializer):
         fields = ("id", "title", "description", "severity", "confidence")
 
 
+class ReportChunkSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ReportChunk
+        fields = ("id", "chunk_index", "text")
+
+
 class DocumentSerializer(serializers.ModelSerializer):
     extracted_fields = ExtractedFieldSerializer(many=True, read_only=True)
     imaging_findings = ImagingFindingSerializer(many=True, read_only=True)
+    chunks = ReportChunkSerializer(many=True, read_only=True)
 
     class Meta:
         model = Document
@@ -29,10 +36,16 @@ class DocumentSerializer(serializers.ModelSerializer):
             "ocr_started_at",
             "ocr_completed_at",
             "created_at",
+            "raw_text",
+            "organ_focus",
             "extracted_fields",
             "imaging_findings",
+            "chunks",
         )
-        read_only_fields = ("patient", "status", "ocr_started_at", "ocr_completed_at", "created_at")
+        read_only_fields = (
+            "patient", "status", "ocr_started_at", "ocr_completed_at",
+            "created_at", "raw_text", "organ_focus",
+        )
 
 
 class OrganViabilityAssessmentSerializer(serializers.ModelSerializer):

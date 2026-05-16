@@ -136,10 +136,19 @@ MOCK_VIABILITY = [
 
 
 class IsMohOrHospitalStaff(IsAuthenticated):
+    """MOH or any hospital staff role.
+
+    Delegates to the shared IsMoh + IsHospitalStaff so newly added staff roles
+    (NURSE, RADIOLOGIST, NEUROLOGIST, HOSPITAL_COORDINATOR, etc.) are honored
+    automatically. The single source of truth for the staff role set lives in
+    apps.accounts.models.HOSPITAL_STAFF_ROLES.
+    """
+
     def has_permission(self, request, view):
         if not super().has_permission(request, view):
             return False
-        return getattr(request.user, "role", None) in ("MOH", "DOCTOR", "LAB_TECH")
+        from apps.common.permissions import IsMoh, IsHospitalStaff
+        return IsMoh().has_permission(request, view) or IsHospitalStaff().has_permission(request, view)
 
 
 def _scoped_patient(user, patient_id):
@@ -234,17 +243,86 @@ class DocumentViewSet(viewsets.ModelViewSet):
                     severity=severity, confidence=confidence,
                 )
         else:
-            time.sleep(1)
-            for k, v, c in MOCK_FIELDS:
-                ExtractedField.objects.create(document=doc, field_key=k, field_value=v, confidence=c)
-            if kind == "radiology_report":
-                # Radiology reports are dictated text; reuse the brain scenario
-                # since the canned MOCK_FIELDS already describe a CVA donor.
-                for title, description, severity, confidence in IMAGING_SCENARIOS[1][2]:
-                    ImagingFinding.objects.create(
-                        document=doc, title=title, description=description,
-                        severity=severity, confidence=confidence,
+            # OCR + RAG branch: when the upload is a kidney/liver ultrasound
+            # *report*, run real PaddleOCR + regex extraction + embeddings so
+            # the doctor can ask BioMistral questions about it later.
+            # Token-boundary match so e.g. "uterus_report.pdf" and
+            # "status_report.pdf" do NOT trip the "us" token.
+            import re as _re
+            _name_tokens = set(_re.split(r"[^a-z0-9]+", filename.lower()))
+            is_ultrasound = kind == "radiology_report" and bool(
+                _name_tokens & {"kidney", "renal", "liver", "hepatic", "ultrasound", "us"}
+            )
+
+            if is_ultrasound and file_bytes:
+                import tempfile, os as _os
+                from apps.records.services.ocr import extract_text
+                from apps.records.services.extractor import detect_organ_focus, extract_all_fields
+                from apps.records.services.embeddings import chunk_text, embed_batch
+                from apps.records.models import ReportChunk
+
+                suffix = _os.path.splitext(filename)[1] or ".pdf"
+                with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                    tmp.write(file_bytes)
+                    tmp_path = tmp.name
+                try:
+                    raw_text = extract_text(tmp_path)
+                finally:
+                    try:
+                        _os.unlink(tmp_path)
+                    except Exception:
+                        pass
+
+                if not raw_text.strip():
+                    raw_text = "(OCR produced no text — please check the uploaded file quality)"
+
+                organ = detect_organ_focus(raw_text)
+                doc.raw_text = raw_text
+                doc.organ_focus = organ
+                doc.save(update_fields=["raw_text", "organ_focus"])
+
+                structured = extract_all_fields(raw_text, organ)
+                for field_key, field_data in structured.items():
+                    ExtractedField.objects.create(
+                        document=doc,
+                        field_key=field_key,
+                        field_value=str(field_data["value"]),
+                        confidence=field_data["confidence"],
                     )
+
+                chunks = chunk_text(raw_text)
+                if chunks:
+                    try:
+                        vectors = embed_batch(chunks)
+                        ReportChunk.objects.bulk_create([
+                            ReportChunk(
+                                document=doc,
+                                chunk_index=i,
+                                text=chunk,
+                                embedding=vector,
+                            )
+                            for i, (chunk, vector) in enumerate(zip(chunks, vectors))
+                        ])
+                    except Exception as embed_err:
+                        logger.warning(
+                            "Embedding failed for doc %s: %s", doc.id, embed_err
+                        )
+            else:
+                # Existing mock path for non-ultrasound text documents (lab
+                # reports, prescriptions, non-kidney/liver radiology).
+                time.sleep(1)
+                for k, v, c in MOCK_FIELDS:
+                    ExtractedField.objects.create(
+                        document=doc, field_key=k, field_value=v, confidence=c,
+                    )
+                if kind == "radiology_report":
+                    # Dictated radiology narrative: keep the brain-scenario
+                    # imaging findings the donor-prep flow expects.
+                    for title, description, severity, confidence in IMAGING_SCENARIOS[1][2]:
+                        ImagingFinding.objects.create(
+                            document=doc, title=title, description=description,
+                            severity=severity, confidence=confidence,
+                        )
 
         doc.status = "processed"
         doc.ocr_completed_at = timezone.now()
@@ -519,3 +597,34 @@ def import_patient_file_view(request):
         "organs_pledged": organs_pledged,
         "filename": getattr(f, "name", ""),
     }, status=200)
+
+
+# ──────────────────────────────────────────────────────────────────────────
+#  OCR + RAG: ask a clinical question over stored report chunks
+# ──────────────────────────────────────────────────────────────────────────
+
+@api_view(["POST"])
+@permission_classes([IsMohOrHospitalStaff])
+def ask_report_question(request):
+    """POST /api/v1/records/ask/
+
+    Body: {"patient_id": int, "question": str}
+    Returns: {"answer": str, "citations": [...], "model_used": str, "chunks_retrieved": int}
+    """
+    patient_id = request.data.get("patient_id")
+    question = (request.data.get("question") or "").strip()
+
+    if not patient_id:
+        return Response({"detail": "patient_id is required"}, status=400)
+    if not question:
+        return Response({"detail": "question is required"}, status=400)
+    if len(question) > 500:
+        return Response({"detail": "question must be under 500 characters"}, status=400)
+
+    patient = _scoped_patient(request.user, patient_id)
+    if not patient:
+        return Response({"detail": "patient not found"}, status=404)
+
+    from apps.records.services.rag import answer_question
+    result = answer_question(patient_id=patient.id, question=question)
+    return Response(result, status=200)
