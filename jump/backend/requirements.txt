@@ -12,8 +12,7 @@ anthropic==0.97.0
 gunicorn==21.2.0
 whitenoise==6.7.0
 # OCR + RAG feature
-paddlepaddle==2.6.2
-paddleocr==2.7.3
+pytesseract==0.3.13
 pgvector==0.3.6
 sentence-transformers==3.0.1
 huggingface-hub==0.24.6

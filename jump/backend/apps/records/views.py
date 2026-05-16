@@ -244,7 +244,7 @@ class DocumentViewSet(viewsets.ModelViewSet):
                 )
         else:
             # OCR + RAG branch: when the upload is a kidney/liver ultrasound
-            # *report*, run real PaddleOCR + regex extraction + embeddings so
+            # *report*, run Tesseract OCR + regex extraction + embeddings so
             # the doctor can ask BioMistral questions about it later.
             # Token-boundary match so e.g. "uterus_report.pdf" and
             # "status_report.pdf" do NOT trip the "us" token.

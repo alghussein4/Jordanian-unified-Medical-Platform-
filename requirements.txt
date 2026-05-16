@@ -15,3 +15,4 @@ qrcode==8.0
 Pillow==12.2.0
 python-dotenv==1.2.2
 anthropic==0.97.0
+pytesseract==0.3.13
