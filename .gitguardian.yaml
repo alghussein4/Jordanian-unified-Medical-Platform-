@@ -1,0 +1,25 @@
+version: 2
+
+# GitGuardian ggshield configuration for JUMP
+# Docs: https://docs.gitguardian.com/ggshield-docs/reference/config
+
+verbose: false
+instance: https://dashboard.gitguardian.com
+exit_zero: false
+
+secret:
+  show_secrets: false
+  ignored_paths:
+    - "node_modules/**"
+    - "**/__pycache__/**"
+    - "**/*.pyc"
+    - "dist/**"
+    - "jump/frontend/dist/**"
+    - "**/migrations/**"
+    - ".local/**"
+    - ".agents/**"
+    - "attached_assets/**"
+  ignored_matches:
+    # Example for whitelisting specific known-safe matches.
+    # - name: "Demo password for seed data"
+    #   match: "JumpDemo!2026"
