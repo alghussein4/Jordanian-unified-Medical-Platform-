@@ -46,3 +46,6 @@ attached_assets/
 .replitignore
 replit.nix
 .config/
+
+# Editor temp/swap variants
+.gitignore.*
