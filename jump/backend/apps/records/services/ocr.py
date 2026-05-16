@@ -6,11 +6,47 @@ string so the caller can fall back to a graceful "no text extracted" message.
 
 from __future__ import annotations
 
+import ctypes
+import glob
 import logging
 import os
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+
+def _preload_native(soname: str) -> bool:
+    """dlopen `soname` with RTLD_GLOBAL so later libs (e.g. libpaddle) resolve it.
+    First tries the system loader, then falls back to scanning /nix/store for the
+    newest libgccjit copy. Safe to call repeatedly — glibc caches the handle.
+    """
+    try:
+        ctypes.CDLL(soname, mode=ctypes.RTLD_GLOBAL)
+        return True
+    except OSError:
+        pass
+    patterns = [
+        f"/nix/store/*-libgccjit-*/lib/{soname}",
+        f"/nix/store/*-gcc-*-lib/lib/{soname}",
+    ]
+    candidates = []
+    for p in patterns:
+        candidates.extend(glob.glob(p))
+    candidates.sort(reverse=True)
+    for path in candidates:
+        try:
+            ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+            logger.info("Preloaded %s from %s", soname, path)
+            return True
+        except OSError:
+            continue
+    logger.warning("Could not preload %s — PaddleOCR may fail", soname)
+    return False
+
+
+# Order matters: libstdc++ first so libgomp's C++ symbols resolve.
+_preload_native("libstdc++.so.6")
+_preload_native("libgomp.so.1")
 
 
 def extract_text(file_path: str | Path) -> str:
