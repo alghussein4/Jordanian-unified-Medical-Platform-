@@ -15,6 +15,7 @@ The platform handles the full transplant lifecycle: donor registration → medic
 ## User Preferences
 
 Preferred communication style: Simple, everyday language.
+- **Strict no-branding policy:** absolutely no platform/vendor brand names anywhere — not in code, comments, commit messages, or file/directory names. Host-platform config files stay gitignored, never committed.
 
 ---
 

@@ -40,3 +40,9 @@ jump/backend/media/
 
 # User-attached assets in workspace (not part of the app source)
 attached_assets/
+
+# Platform-specific config (kept local, never published)
+.replit
+.replitignore
+replit.nix
+.config/
