@@ -2,7 +2,10 @@ import re
 
 from rest_framework import serializers
 
-from .models import MedicalHistoryEntry, Patient
+from apps.accounts.models import Hospital
+from apps.records.models import ExtractedField
+
+from .models import MedicalHistoryEntry, Patient, Relative
 
 
 # ── Round 3: shared field validators ──────────────────────────────────────
@@ -116,3 +119,39 @@ class PatientSerializer(serializers.ModelSerializer):
         if not reg:
             return []
         return getattr(reg, "organs_pledged", []) or []
+
+
+# ── Patient portal (read-only) ────────────────────────────────────────────────
+
+class HospitalSimpleSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Hospital
+        fields = ("id", "name_en", "name_ar", "governorate")
+
+
+class PatientPortalSerializer(serializers.ModelSerializer):
+    hospital = HospitalSimpleSerializer(read_only=True)
+
+    class Meta:
+        model = Patient
+        fields = (
+            "id", "national_id", "full_name_en", "full_name_ar",
+            "dob", "blood_type", "sex", "governorate",
+            "hospital", "created_at",
+        )
+        read_only_fields = fields
+
+
+class ExtractedFieldPortalSerializer(serializers.ModelSerializer):
+    document_kind = serializers.CharField(source="document.kind", read_only=True)
+    document_date = serializers.DateTimeField(source="document.created_at", read_only=True)
+
+    class Meta:
+        model = ExtractedField
+        fields = ("id", "field_key", "field_value", "confidence", "document_kind", "document_date")
+
+
+class RelativeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Relative
+        fields = ("id", "full_name", "relationship", "phone", "national_id", "notes")

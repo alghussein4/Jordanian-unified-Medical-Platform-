@@ -7,9 +7,10 @@ import { useT } from "../../lib/i18n";
 import { Icon } from "../../components/Icons";
 
 const ROLES = [
-  { role: "DOCTOR",   titleKey: "landing_role_doctor", subKey: "landing_role_doctor_sub", email: "doctor@jump.jo", icon: Icon.Heart },
-  { role: "LAB_TECH", titleKey: "landing_role_lab",    subKey: "landing_role_lab_sub",    email: "lab@jump.jo",    icon: Icon.Beaker },
-  { role: "MOH",      titleKey: "landing_role_moh",    subKey: "landing_role_moh_sub",    email: "moh@jump.jo",    icon: Icon.Globe },
+  { role: "DOCTOR",   titleKey: "landing_role_doctor",  subKey: "landing_role_doctor_sub",  email: "doctor@jump.jo",  icon: Icon.Heart },
+  { role: "LAB_TECH", titleKey: "landing_role_lab",     subKey: "landing_role_lab_sub",     email: "lab@jump.jo",     icon: Icon.Beaker },
+  { role: "MOH",      titleKey: "landing_role_moh",     subKey: "landing_role_moh_sub",     email: "moh@jump.jo",     icon: Icon.Globe },
+  { role: "PATIENT",  titleKey: "landing_role_patient", subKey: "landing_role_patient_sub", email: "patient@jump.jo", icon: Icon.Donor },
 ];
 
 const DEMO_PASSWORD = "JumpDemo!2026";
@@ -59,6 +60,7 @@ export default function Landing() {
   useEffect(() => {
     if (!user) return;
     if (user.role === "MOH") nav("/app/coordination", { replace: true });
+    else if (user.role === "PATIENT") nav("/app/patient/dashboard", { replace: true });
     else nav("/app/dashboard", { replace: true });
   }, [user, nav]);
 
@@ -76,6 +78,7 @@ export default function Landing() {
     try {
       const u = await login(email.trim().toLowerCase(), password);
       if (u.role === "MOH") nav("/app/coordination");
+      else if (u.role === "PATIENT") nav("/app/patient/dashboard");
       else nav("/app/dashboard");
     } catch (ex) {
       setErr(
@@ -193,7 +196,7 @@ export default function Landing() {
               </h2>
               <p className="text-muted text-sm mt-1">{t("landing_signin_as")}</p>
 
-              <div className="mt-5 grid grid-cols-3 gap-2">
+              <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {ROLES.map((r) => (
                   <RoleCard
                     key={r.role}

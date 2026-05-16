@@ -21,6 +21,13 @@ const MOH_ITEMS = [
   { to: "/app/users",         icon: Icon.Users,        tkey: "nav_users" },
 ];
 
+const PATIENT_ITEMS = [
+  { to: "/app/patient/dashboard",  icon: Icon.Dashboard, tkey: "nav_my_dashboard" },
+  { to: "/app/patient/profile",    icon: Icon.Donor,     tkey: "nav_my_profile" },
+  { to: "/app/patient/hospitals",  icon: Icon.Globe,     tkey: "nav_my_hospitals" },
+  { to: "/app/patient/relatives",  icon: Icon.Users,     tkey: "nav_my_relatives" },
+];
+
 const ALL_ITEMS = [
   { to: "/app/settings",      icon: Icon.Settings,     tkey: "nav_settings" },
 ];
@@ -32,6 +39,7 @@ export function Sidebar() {
   const isMoh = user?.role === "MOH";
   const HOSPITAL_STAFF_ROLES = ["DOCTOR", "LAB_TECH", "NURSE", "RADIOLOGIST", "HOSPITAL_COORDINATOR", "NEUROLOGIST"];
   const isStaff = HOSPITAL_STAFF_ROLES.includes(user?.role);
+  const isPatient = user?.role === "PATIENT";
 
   return (
     <aside className="hidden md:flex md:flex-col md:w-64 md:shrink-0 border-r border-border bg-surface">
@@ -55,6 +63,13 @@ export function Sidebar() {
           <Section title={t("nav_ministry")}>
             {MOH_ITEMS.map(({ to, tkey, icon }) => (
               <SideLink key={tkey} to={to} tkey={tkey} icon={icon} t={t} end={tkey === "nav_dashboard"} />
+            ))}
+          </Section>
+        )}
+        {isPatient && (
+          <Section title={t("nav_patient")}>
+            {PATIENT_ITEMS.map(({ to, tkey, icon }) => (
+              <SideLink key={to} to={to} tkey={tkey} icon={icon} t={t} />
             ))}
           </Section>
         )}

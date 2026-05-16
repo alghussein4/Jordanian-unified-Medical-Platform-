@@ -54,3 +54,9 @@ class IsNeurologist(BasePermission):
     def has_permission(self, request, view):
         u = request.user
         return bool(u and u.is_authenticated and u.role == "NEUROLOGIST")
+
+
+class IsPatient(BasePermission):
+    def has_permission(self, request, view):
+        u = request.user
+        return bool(u and u.is_authenticated and u.role == "PATIENT")

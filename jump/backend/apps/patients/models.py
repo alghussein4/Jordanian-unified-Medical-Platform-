@@ -20,8 +20,22 @@ KIND_CHOICES = (
     ("surgery", "Surgery"),
 )
 
+RELATIONSHIP_CHOICES = (
+    ("spouse", "Spouse"),
+    ("parent", "Parent"),
+    ("child", "Child"),
+    ("sibling", "Sibling"),
+    ("other", "Other"),
+)
+
 
 class Patient(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="patient_record",
+    )
     national_id = models.CharField(max_length=20, unique=True)
     full_name_en = models.CharField(max_length=200)
     full_name_ar = models.CharField(max_length=200, blank=True, default="")
@@ -87,3 +101,20 @@ class MedicalHistoryEntry(models.Model):
 
     class Meta:
         ordering = ["-recorded_at"]
+
+
+class Relative(models.Model):
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name="relatives")
+    full_name = models.CharField(max_length=200)
+    relationship = models.CharField(max_length=16, choices=RELATIONSHIP_CHOICES)
+    phone = models.CharField(max_length=20, blank=True, default="")
+    national_id = models.CharField(max_length=20, blank=True, default="")
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["relationship", "full_name"]
+        unique_together = (("patient", "national_id"),)
+
+    def __str__(self):
+        return f"{self.full_name} ({self.get_relationship_display()}) — {self.patient}"

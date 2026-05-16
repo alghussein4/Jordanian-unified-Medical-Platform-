@@ -26,12 +26,18 @@ import Coordination from "./pages/moh/Coordination.jsx";
 import Surveillance from "./pages/moh/Surveillance.jsx";
 import Users from "./pages/moh/Users.jsx";
 
+import PatientDashboard from "./pages/patient/Dashboard.jsx";
+import PatientProfile from "./pages/patient/Profile.jsx";
+import PatientHospitals from "./pages/patient/Hospitals.jsx";
+import PatientRelatives from "./pages/patient/Relatives.jsx";
+
 import Settings from "./pages/shared/Settings.jsx";
 
 function RootRedirect() {
   const { user } = useAuth();
   if (!user) return <Landing />;
   if (user.role === "MOH") return <Navigate to="/app/coordination" replace />;
+  if (user.role === "PATIENT") return <Navigate to="/app/patient/dashboard" replace />;
   return <Navigate to="/app/dashboard" replace />;
 }
 
@@ -66,6 +72,10 @@ export default function App() {
         <Route path="surveillance" element={<Surveillance />} />
         <Route path="users" element={<Users />} />
         <Route path="card/:token" element={<Card />} />
+        <Route path="patient/dashboard"  element={<PatientDashboard />} />
+        <Route path="patient/profile"    element={<PatientProfile />} />
+        <Route path="patient/hospitals"  element={<PatientHospitals />} />
+        <Route path="patient/relatives"  element={<PatientRelatives />} />
         <Route path="settings" element={<Settings />} />
       </Route>
 
