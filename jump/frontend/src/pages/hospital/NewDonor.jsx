@@ -5,7 +5,7 @@ import { Card, Button, PageHeader, Badge } from "../../components/UI";
 import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
 
-const ORGANS = ["heart", "liver", "kidney", "lungs", "pancreas", "cornea"];
+const ORGANS = ["kidney", "liver"];
 const LIVING_ORGANS = ["kidney", "liver"];
 
 export default function NewDonor() {
@@ -67,7 +67,7 @@ function DeceasedDonorWizard({ onBack }) {
     kind: "deceased_brain",
     patient_id: "",
     cause_of_death: "Cerebrovascular accident — brainstem haemorrhage",
-    organs_pledged: ["heart", "liver", "kidney", "lungs", "cornea"],
+    organs_pledged: ["kidney", "liver"],
     family_contact_name: "",
     family_contact_phone: "",
     notes: "",

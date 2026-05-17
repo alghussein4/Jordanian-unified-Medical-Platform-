@@ -11,7 +11,7 @@ const TABS = [
   { key: "drug", label: "intel_drug" },
 ];
 
-const ORGANS = ["heart","liver","kidney","lungs","pancreas","cornea"];
+const ORGANS = ["kidney", "liver"];
 const VERDICT_TONE = { suitable: "success", caution: "warning", not_suitable: "danger" };
 
 export default function Intelligence() {
@@ -20,7 +20,7 @@ export default function Intelligence() {
   const [donors, setDonors] = useState([]);
   const [patients, setPatients] = useState([]);
   const [donorId, setDonorId] = useState("");
-  const [organ, setOrgan] = useState("heart");
+  const [organ, setOrgan] = useState("kidney");
   const [recipientId, setRecipientId] = useState("");
   const [drug, setDrug] = useState("Clarithromycin");
   const [out, setOut] = useState(null);

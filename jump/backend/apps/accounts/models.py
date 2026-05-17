@@ -13,7 +13,7 @@ SECTOR_CHOICES = (
 
 # Allowed entries inside Hospital.organs_authorized JSON list
 SUPPORTED_ORGANS = (
-    "kidney", "liver", "heart", "lungs", "cornea", "bone_marrow",
+    "kidney", "liver",
 )
 
 

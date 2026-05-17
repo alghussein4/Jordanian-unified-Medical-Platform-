@@ -65,26 +65,6 @@ IMAGING_SCENARIOS = [
         ],
     ),
     (
-        "chest_pulmonary_nodule",
-        ["lung", "chest", "thorax", "pulmonary", "nodule", "mass", "tumor", "tumour"],
-        [
-            ("Right upper lobe nodule", "12 mm spiculated solid nodule in the apical segment, suspicious for primary lung neoplasm.", "critical", 0.89),
-            ("Mediastinal lymphadenopathy", "Subcarinal node measuring 14 mm short axis; PET correlation recommended.", "warning", 0.83),
-            ("No pleural effusion", "Pleural spaces clear bilaterally.", "info", 0.94),
-            ("Cardiac silhouette normal", "No pericardial effusion, normal great-vessel calibre.", "info", 0.92),
-        ],
-    ),
-    (
-        "cardiac_ct",
-        ["cardiac", "heart", "coronary", "angio", "cta"],
-        [
-            ("LAD calcified plaque", "Mild calcified plaque in proximal LAD, ~30% luminal narrowing.", "warning", 0.87),
-            ("RCA and LCx unobstructed", "No significant stenosis; vessel walls smooth.", "info", 0.93),
-            ("Left ventricular function preserved", "Estimated EF 58%, normal wall motion.", "info", 0.91),
-            ("No pericardial effusion", "Pericardial sac clear.", "info", 0.95),
-        ],
-    ),
-    (
         "abdomen_trauma",
         ["trauma", "rta", "blunt", "laceration", "rupture", "haemoperitoneum", "spleen"],
         [
@@ -126,12 +106,8 @@ def _pick_imaging_scenario(filename: str, file_bytes: bytes):
     return pickable[idx][0], pickable[idx][2]
 
 MOCK_VIABILITY = [
-    ("heart",   "suitable",     "EF 58%, no structural defects, age 44, no inotropes >24h.", 0.92),
-    ("liver",   "caution",      "Mild grade-1 steatosis; consider biopsy before transplant.",   0.78),
-    ("kidney",  "suitable",     "Creatinine 0.9, normal cortex, no proteinuria reported.",      0.95),
-    ("lungs",   "not_suitable", "PaO2/FiO2 ratio < 200, recent aspiration episode.",            0.88),
-    ("pancreas","caution",      "BMI borderline, fasting glucose elevated on admission.",       0.71),
-    ("cornea",  "suitable",     "No corneal pathology, donor non-septic.",                      0.96),
+    ("kidney", "suitable", "eGFR 45 mL/min/1.73m², creatinine 1.4 mg/dL, no acute injury.", 0.88),
+    ("liver",  "suitable", "ALT 38 U/L, bilirubin 0.9 mg/dL, no steatosis on imaging.",     0.91),
 ]
 
 

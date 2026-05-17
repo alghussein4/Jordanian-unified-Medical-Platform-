@@ -33,12 +33,8 @@ MATCH_STATUS = (
     ("cancelled", "Cancelled"),
 )
 ORGAN = (
-    ("heart", "Heart"),
-    ("liver", "Liver"),
     ("kidney", "Kidney"),
-    ("lungs", "Lungs"),
-    ("pancreas", "Pancreas"),
-    ("cornea", "Cornea"),
+    ("liver", "Liver"),
 )
 
 

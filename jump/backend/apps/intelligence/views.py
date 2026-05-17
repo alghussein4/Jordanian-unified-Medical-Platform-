@@ -11,12 +11,8 @@ from .models import SuitabilityAssessment, RecipientRiskAssessment, DrugInteract
 
 
 SUITABILITY_TABLE = {
-    "heart":    (0.86, ["Donor age 44", "EF 58%", "No inotropes >24h"], "Suitable for transplant; pre-transplant biopsy not required."),
-    "liver":    (0.71, ["Mild grade-1 steatosis", "ALT 28", "Bilirubin 0.8"], "Caution: biopsy before retrieval."),
-    "kidney":   (0.92, ["Creatinine 0.9", "No proteinuria", "Cortex normal"], "Suitable; expedited cross-match recommended."),
-    "lungs":    (0.34, ["P/F ratio <200", "Aspiration episode"], "Not suitable; consider lobar option only with strong indication."),
-    "pancreas": (0.62, ["BMI borderline", "Fasting glucose elevated"], "Caution; pair with kidney for combined transplant only."),
-    "cornea":   (0.95, ["Donor non-septic", "No corneal pathology"], "Suitable; recover within 12h."),
+    "kidney": (0.88, ["eGFR 45 mL/min", "Creatinine 1.4 mg/dL", "No acute injury"], "Suitable for transplant. Cross-match and HLA typing recommended."),
+    "liver":  (0.91, ["ALT 38 U/L", "Bilirubin 0.9 mg/dL", "No steatosis"], "Suitable for transplant. Standard cold ischaemia time protocols apply."),
 }
 
 
@@ -24,7 +20,7 @@ SUITABILITY_TABLE = {
 @permission_classes([IsAuthenticated])
 def suitability(request):
     donor_id = request.data.get("donor_id")
-    organ = request.data.get("organ", "heart")
+    organ = request.data.get("organ", "kidney")
     time.sleep(1)
     score, factors, rec = SUITABILITY_TABLE.get(organ, (0.5, ["Insufficient data"], "Manual review required."))
     if donor_id:

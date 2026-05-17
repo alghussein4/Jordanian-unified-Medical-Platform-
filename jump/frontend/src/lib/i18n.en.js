@@ -63,7 +63,7 @@ export const en = {
   landing_donor_benefit_3_t: "Withdraw any time",
   landing_donor_benefit_3_b: "Your pledge is reversible at any moment by calling MoH.",
   landing_donor_card_preview_name: "Sample donor",
-  landing_donor_card_preview_organs: "Heart · Liver · Kidneys · Corneas",
+  landing_donor_card_preview_organs: "Kidneys · Liver",
   // Landing — FAQ teaser
   landing_faq_eyebrow: "Honest answers",
   landing_faq_title: "Common questions",

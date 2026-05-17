@@ -15,12 +15,8 @@ DOC_STATUS = (
     ("failed", "Failed"),
 )
 ORGAN = (
-    ("heart", "Heart"),
-    ("liver", "Liver"),
     ("kidney", "Kidney"),
-    ("lungs", "Lungs"),
-    ("pancreas", "Pancreas"),
-    ("cornea", "Cornea"),
+    ("liver", "Liver"),
 )
 VERDICT = (
     ("suitable", "Suitable"),

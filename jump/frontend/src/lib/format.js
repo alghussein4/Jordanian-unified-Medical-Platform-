@@ -23,7 +23,6 @@ export function fmtPct(n, digits = 0) {
 
 export function organLabel(o) {
   return ({
-    heart: "Heart", liver: "Liver", kidney: "Kidney",
-    lungs: "Lungs", pancreas: "Pancreas", cornea: "Cornea",
+    kidney: "Kidney", liver: "Liver",
   })[o] || o;
 }

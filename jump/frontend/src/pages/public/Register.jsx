@@ -10,7 +10,7 @@ import {
   nidKeyDown, dateKeyDown, todayISO,
 } from "../../lib/validate";
 
-const ORGAN_LIST = ["heart","liver","kidney","lungs","pancreas","cornea"];
+const ORGAN_LIST = ["kidney", "liver"];
 
 export default function Register() {
   const { t } = useT();
@@ -25,7 +25,7 @@ export default function Register() {
   const [errors, setErrors] = useState({});
   const [form, setForm] = useState({
     national_id: "", full_name: "", email: "", dob: "",
-    organs_pledged: ["heart","liver","kidney","lungs","pancreas","cornea"],
+    organs_pledged: ["kidney", "liver"],
     family_email: "", family_notified: true,
     consent: false,
   });
