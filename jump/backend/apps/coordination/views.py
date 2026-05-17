@@ -772,3 +772,184 @@ class LivingDonorApplicationViewSet(viewsets.ModelViewSet):
         item = serializer.save(application=app, performed_by=request.user)
         record(request, "living_donor.workup_add", "LivingDonorWorkup", item.id)
         return Response(LivingDonorWorkupSerializer(item).data, status=status.HTTP_201_CREATED)
+
+
+# ──────────────────────────────────────────────────────────────────────────
+#  Clinical allocation scoring (KDPI/EPTS for kidney, MELD-Na/PELD for liver)
+#
+#  Two organ families:
+#    * Kidney → KAS  (KDPI + EPTS + HLA + CPRA, ABO-gated)
+#    * Liver  → MELD-Na (adults) / PELD (paeds), Status 1A overrides
+#
+#  All four endpoints are MoH-only by design: allocation is a national
+#  decision and hospital staff may not see ranked candidate lists from
+#  other hospitals. The hospital-scoped waitlist sits on `WaitingListView`
+#  above and is unchanged.
+# ──────────────────────────────────────────────────────────────────────────
+
+from .services import (  # noqa: E402  — kept at bottom to avoid cycles at import time
+    rank_kidney_recipients,
+    rank_liver_recipients,
+    compute_epts,
+    compute_liver_priority,
+    abo_compatible,
+)
+
+
+def _get_donor_or_404(donor_id):
+    """Resolve a Donor by id with the patient prefetched, or raise 404."""
+    try:
+        return (
+            Donor.objects
+            .select_related("patient", "registering_hospital")
+            .get(pk=donor_id)
+        )
+    except Donor.DoesNotExist:
+        return None
+
+
+@api_view(["GET"])
+@permission_classes([IsMoh])
+def kidney_allocation_for_donor(request, donor_id):
+    """
+    GET /api/v1/coordination/allocation/kidney/<donor_id>/
+
+    Returns the full KAS-style ranked candidate list for a deceased
+    donor: KDPI breakdown for the donor, plus every kidney-waitlist
+    candidate's EPTS, HLA mismatch, CPRA bonus, ABO compatibility and
+    final pair score. Candidates are sorted by score descending.
+    """
+    donor = _get_donor_or_404(donor_id)
+    if donor is None:
+        return Response({"detail": "Donor not found."}, status=status.HTTP_404_NOT_FOUND)
+    result = rank_kidney_recipients(donor)
+    record(request, "allocation.kidney.rank", "Donor", donor.id)
+    return Response(result)
+
+
+@api_view(["GET"])
+@permission_classes([IsMoh])
+def liver_allocation_for_donor(request, donor_id):
+    """
+    GET /api/v1/coordination/allocation/liver/<donor_id>/
+
+    Liver allocation: MELD-Na (or PELD for paediatric), Status 1A
+    auto-tops, HCC exception points additive. ABO compatibility gates
+    the list — incompatible candidates appear with score 0 and an
+    explicit reason so reviewers can verify the system isn't silently
+    filtering anyone out.
+    """
+    donor = _get_donor_or_404(donor_id)
+    if donor is None:
+        return Response({"detail": "Donor not found."}, status=status.HTTP_404_NOT_FOUND)
+    result = rank_liver_recipients(donor)
+    record(request, "allocation.liver.rank", "Donor", donor.id)
+    return Response(result)
+
+
+@api_view(["GET"])
+@permission_classes([IsMoh])
+def kidney_waitlist_ranked(request):
+    """
+    GET /api/v1/coordination/waitlist/kidney/
+
+    Donor-independent kidney waitlist with EPTS computed for every
+    candidate. Useful for the MoH's standing-list view before any
+    specific donor enters the system. Sorted by urgency (critical
+    first), then ascending EPTS (best expected survival first).
+    """
+    qs = (
+        WaitingListEntry.objects
+        .filter(organ_needed="kidney")
+        .select_related("recipient_patient", "hospital")
+    )
+    items = []
+    for wle in qs:
+        rcp = wle.recipient_patient
+        age = None
+        if rcp and rcp.dob:
+            today = timezone.now().date()
+            age = today.year - rcp.dob.year - (
+                (today.month, today.day) < (rcp.dob.month, rcp.dob.day)
+            )
+        epts = compute_epts(
+            age=age,
+            diabetes=wle.diabetes,
+            prior_solid_organ_transplant=wle.prior_solid_organ_transplant,
+            dialysis_start_date=wle.dialysis_start_date,
+        )
+        items.append({
+            "waiting_list_entry_id": wle.id,
+            "recipient_id": rcp.id if rcp else None,
+            "recipient_name": rcp.full_name_en if rcp else "",
+            "recipient_national_id": rcp.national_id if rcp else "",
+            "recipient_blood_type": rcp.blood_type if rcp else "",
+            "recipient_age": age,
+            "hospital": wle.hospital.name_en if wle.hospital else "",
+            "urgency": wle.urgency,
+            "listed_at": wle.listed_at.isoformat() if wle.listed_at else None,
+            "cpra": wle.cpra,
+            "epts": {
+                "epts": epts.epts,
+                "raw": epts.raw,
+                "years_on_dialysis": epts.years_on_dialysis,
+                "components": epts.components,
+                "missing_fields": epts.missing_fields,
+            },
+        })
+    urgency_rank = {"critical": 0, "urgent": 1, "routine": 2}
+    items.sort(key=lambda x: (
+        urgency_rank.get(x["urgency"], 9),
+        x["epts"]["epts"],
+        x["waiting_list_entry_id"],
+    ))
+    return Response({"organ": "kidney", "candidates": items})
+
+
+@api_view(["GET"])
+@permission_classes([IsMoh])
+def liver_waitlist_ranked(request):
+    """
+    GET /api/v1/coordination/waitlist/liver/
+
+    Donor-independent liver waitlist sorted by MELD-Na / PELD
+    (Status 1A first, then by score descending). ABO is not relevant
+    here because no donor is specified.
+    """
+    qs = (
+        WaitingListEntry.objects
+        .filter(organ_needed="liver")
+        .select_related("recipient_patient", "hospital")
+    )
+    items = []
+    for wle in qs:
+        rcp = wle.recipient_patient
+        priority = compute_liver_priority(
+            dob=rcp.dob if rcp else None,
+            bilirubin=wle.lab_bilirubin,
+            inr=wle.lab_inr,
+            creatinine=wle.lab_creatinine,
+            sodium=wle.lab_sodium,
+            albumin=wle.lab_albumin,
+            on_dialysis=wle.on_dialysis,
+            status_1a=wle.liver_status_1a,
+            hcc_exception_points=wle.liver_hcc_exception_points,
+            abo_compatible=True,  # no donor → ABO not applicable
+        )
+        items.append({
+            "waiting_list_entry_id": wle.id,
+            "recipient_id": rcp.id if rcp else None,
+            "recipient_name": rcp.full_name_en if rcp else "",
+            "recipient_national_id": rcp.national_id if rcp else "",
+            "recipient_blood_type": rcp.blood_type if rcp else "",
+            "hospital": wle.hospital.name_en if wle.hospital else "",
+            "urgency": wle.urgency,
+            "listed_at": wle.listed_at.isoformat() if wle.listed_at else None,
+            "labs_updated_at": (
+                wle.labs_updated_at.isoformat() if wle.labs_updated_at else None
+            ),
+            "score": priority["score"],
+            "priority": priority,
+        })
+    items.sort(key=lambda x: (-x["score"], x["waiting_list_entry_id"]))
+    return Response({"organ": "liver", "candidates": items})

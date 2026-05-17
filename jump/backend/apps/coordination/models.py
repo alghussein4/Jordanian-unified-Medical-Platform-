@@ -56,8 +56,31 @@ class Donor(models.Model):
     )
     notes = models.TextField(blank=True, default="")
 
+    # ── Allocation-scoring clinical fields ──
+    # All optional. Required only if the donor is being evaluated for KDPI
+    # (kidney allocation). Liver allocation is recipient-driven (MELD-Na),
+    # so most of these don't affect liver ranking — only donor blood type
+    # via `patient.blood_type` and DCD-status via `kind` matter for liver.
+    donor_age = models.IntegerField(null=True, blank=True)
+    donor_height_cm = models.FloatField(null=True, blank=True)
+    donor_weight_kg = models.FloatField(null=True, blank=True)
+    donor_ethnicity_african = models.BooleanField(default=False)
+    donor_hypertension = models.BooleanField(default=False)
+    donor_diabetes = models.BooleanField(default=False)
+    donor_cod_cva = models.BooleanField(default=False)  # Cerebrovascular accident
+    donor_serum_creatinine = models.FloatField(null=True, blank=True)  # mg/dL
+    donor_hcv_positive = models.BooleanField(default=False)
+    # HLA tissue type for crossmatch. Stored as
+    # {"A": ["A1","A2"], "B": ["B7","B8"], "DR": ["DR15","DR4"]}.
+    donor_hla_profile = models.JSONField(default=dict, blank=True)
+
     class Meta:
         ordering = ["-registered_at"]
+
+    @property
+    def is_dcd(self):
+        """Donation after Circulatory Death — affects KDPI and cold ischemia limits."""
+        return self.kind == "deceased_cardiac"
 
 
 class WaitingListEntry(models.Model):
@@ -69,6 +92,33 @@ class WaitingListEntry(models.Model):
     hospital = models.ForeignKey(
         "accounts.Hospital", on_delete=models.SET_NULL, null=True, blank=True
     )
+
+    # ── Clinical scoring inputs (all optional) ──
+    # Kidney-only (KAS / EPTS):
+    #   cpra is sensitization (0–100). dialysis_start_date drives wait time.
+    cpra = models.FloatField(null=True, blank=True)
+    dialysis_start_date = models.DateField(null=True, blank=True)
+    prior_solid_organ_transplant = models.BooleanField(default=False)
+    diabetes = models.BooleanField(default=False)
+
+    # Liver-only (MELD-Na / PELD):
+    #   labs in standard clinical units. If `liver_status_1a` is true the
+    #   recipient is automatically top priority (fulminant liver failure).
+    #   `liver_hcc_exception_points` lets a coordinator add points for
+    #   hepatocellular carcinoma per the standard exception protocol.
+    lab_bilirubin = models.FloatField(null=True, blank=True)        # mg/dL
+    lab_inr = models.FloatField(null=True, blank=True)              # INR
+    lab_creatinine = models.FloatField(null=True, blank=True)       # mg/dL
+    lab_sodium = models.FloatField(null=True, blank=True)           # mEq/L
+    lab_albumin = models.FloatField(null=True, blank=True)          # g/dL
+    on_dialysis = models.BooleanField(default=False)
+    liver_status_1a = models.BooleanField(default=False)
+    liver_hcc_exception_points = models.IntegerField(null=True, blank=True)
+    labs_updated_at = models.DateTimeField(null=True, blank=True)
+
+    # Common physical fields (used for KDPI body-size matching when present).
+    height_cm = models.FloatField(null=True, blank=True)
+    weight_kg = models.FloatField(null=True, blank=True)
 
     class Meta:
         ordering = ["urgency", "listed_at"]

@@ -5,6 +5,7 @@ import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
 import { fmtDateTime, organLabel } from "../../lib/format";
 import { formatHMS, severityFor, useCountdown } from "../../lib/countdown";
+import AllocationPanel from "./AllocationPanel";
 
 const TONE = {
   proposed: "info",
@@ -21,6 +22,8 @@ const TABS = [
   { key: "pending", label: "coord_pending" },
   { key: "history", label: "coord_history" },
   { key: "living", label: "coord_living" },
+  { key: "kidney_alloc", label: "coord_kidney_alloc" },
+  { key: "liver_alloc", label: "coord_liver_alloc" },
 ];
 
 export default function Coordination() {
@@ -98,18 +101,23 @@ export default function Coordination() {
           const count = tb.key === "active" ? matches.filter((m)=>["proposed","awaiting_moh","awaiting_family","approved"].includes(m.status)).length
                       : tb.key === "pending" ? matches.filter((m)=>m.status==="awaiting_moh").length
                       : tb.key === "living" ? livingApps.filter((a)=>a.status === "submitted_to_moh").length
-                      : matches.filter((m)=>["connected","expired","cancelled"].includes(m.status)).length;
+                      : tb.key === "history" ? matches.filter((m)=>["connected","expired","cancelled"].includes(m.status)).length
+                      : null;
           return (
             <button key={tb.key} onClick={()=>setTab(tb.key)}
               className={`rounded-full border px-4 py-2 text-sm transition flex items-center gap-2 ${tab===tb.key ? "border-[var(--color-primary)] bg-[color-mix(in_oklch,var(--color-primary)_18%,var(--color-surface))] text-[var(--color-primary)]" : "border-border hover:bg-elevated"}`}
             >
-              {t(tb.label)} <Badge tone={tab===tb.key ? "info" : "muted"}>{count}</Badge>
+              {t(tb.label)} {count != null && <Badge tone={tab===tb.key ? "info" : "muted"}>{count}</Badge>}
             </button>
           );
         })}
       </div>
 
-      {loading ? <Card><LoadingBlock /></Card> : tab === "living" ? (
+      {tab === "kidney_alloc" ? (
+        <AllocationPanel organ="kidney" />
+      ) : tab === "liver_alloc" ? (
+        <AllocationPanel organ="liver" />
+      ) : loading ? <Card><LoadingBlock /></Card> : tab === "living" ? (
         <LivingDonorList apps={livingApps} decide={decideLiving} working={working} />
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">

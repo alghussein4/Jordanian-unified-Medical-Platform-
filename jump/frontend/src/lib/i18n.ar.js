@@ -177,6 +177,8 @@ export const ar = {
   coord_pending: "بانتظار موافقة الوزارة",
   coord_active: "المطابقات النشطة",
   coord_history: "السجل",
+  coord_kidney_alloc: "توزيع الكلى",
+  coord_liver_alloc: "توزيع الكبد",
   coord_approve: "اعتماد المطابقة",
   coord_connect: "ربط الأطراف",
   coord_cold_remaining: "الوقت المتبقي للنقل البارد",

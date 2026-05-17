@@ -194,4 +194,9 @@ export const Icon = {
       <path d="M12 8.5v.01M11 12h1v5h1" />
     </svg>
   ),
+  ChevronDown: (p) => (
+    <svg {...baseProps} {...p}>
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  ),
 };

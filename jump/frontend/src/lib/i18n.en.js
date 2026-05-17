@@ -184,6 +184,8 @@ export const en = {
   coord_pending: "Awaiting MoH approval",
   coord_active: "Active matches",
   coord_history: "History",
+  coord_kidney_alloc: "Kidney allocation",
+  coord_liver_alloc: "Liver allocation",
   coord_approve: "Approve match",
   coord_connect: "Connect parties",
   coord_cold_remaining: "Cold ischemia remaining",

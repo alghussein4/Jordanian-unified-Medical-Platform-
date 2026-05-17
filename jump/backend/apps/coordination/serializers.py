@@ -20,6 +20,7 @@ class DonorSerializer(serializers.ModelSerializer):
     patient_id = serializers.IntegerField(write_only=True, required=False, allow_null=True)
     registering_hospital = serializers.PrimaryKeyRelatedField(read_only=True)
     registering_hospital_name = serializers.CharField(source="registering_hospital.name_en", read_only=True)
+    is_dcd = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Donor
@@ -34,6 +35,18 @@ class DonorSerializer(serializers.ModelSerializer):
             "registering_hospital",
             "registering_hospital_name",
             "notes",
+            # Allocation-scoring clinical fields (all optional)
+            "donor_age",
+            "donor_height_cm",
+            "donor_weight_kg",
+            "donor_ethnicity_african",
+            "donor_hypertension",
+            "donor_diabetes",
+            "donor_cod_cva",
+            "donor_serum_creatinine",
+            "donor_hcv_positive",
+            "donor_hla_profile",
+            "is_dcd",
         )
 
 
@@ -53,6 +66,24 @@ class WaitingListEntrySerializer(serializers.ModelSerializer):
             "listed_at",
             "hospital",
             "hospital_name",
+            # Kidney scoring fields
+            "cpra",
+            "dialysis_start_date",
+            "prior_solid_organ_transplant",
+            "diabetes",
+            # Liver scoring fields
+            "lab_bilirubin",
+            "lab_inr",
+            "lab_creatinine",
+            "lab_sodium",
+            "lab_albumin",
+            "on_dialysis",
+            "liver_status_1a",
+            "liver_hcc_exception_points",
+            "labs_updated_at",
+            # Common
+            "height_cm",
+            "weight_kg",
         )
 
 
