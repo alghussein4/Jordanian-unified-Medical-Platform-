@@ -10,6 +10,7 @@ from .models import DonorRegistration, PortalFAQ
 from .serializers import DonorRegistrationSerializer, DonorCardSerializer, PortalFAQSerializer
 from apps.accounts.models import Hospital, User
 from apps.coordination.models import WaitingListEntry, Donor
+from apps.patients.models import Patient
 from apps.surveillance.models import WaitingListMortality
 from apps.common.audit import record
 
@@ -161,7 +162,9 @@ def stats(request):
     governorates_count = (
         Hospital.objects.values("governorate").distinct().count()
     )
-    active_users_count = User.objects.filter(is_active=True).count()
+    active_users_count = (
+        User.objects.filter(is_active=True).count() + Patient.objects.count()
+    )
 
     return Response(
         {
