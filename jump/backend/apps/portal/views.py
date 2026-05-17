@@ -1,3 +1,4 @@
+from django.core.cache import cache
 from django.core.mail import send_mail
 from django.db.models import Sum
 from rest_framework import generics
@@ -146,7 +147,15 @@ def stats(request):
     Returns aggregate counts only — never any individual donor record. The
     landing page renders these next to the welcome copy so the public can see
     the scale of the platform without exposing any patient identifiers.
+
+    The whole payload is cached in Redis for 60 seconds — these counts are
+    public marketing figures, so a minute of staleness is fine and it spares
+    Postgres from running 5 COUNT queries on every landing-page hit.
     """
+    cached = cache.get("portal:stats")
+    if cached is not None:
+        return Response(cached)
+
     waiting_count = WaitingListEntry.objects.count()
     deaths_last_month_row = WaitingListMortality.objects.order_by("-period_month").first()
     deaths_last_month = WaitingListMortality.objects.filter(
@@ -166,20 +175,20 @@ def stats(request):
         User.objects.filter(is_active=True).count() + Patient.objects.count()
     )
 
-    return Response(
-        {
-            # legacy donor / waiting-list counters — still aggregate-only
-            "waiting_list_count": 847 if waiting_count < 50 else waiting_count,
-            "raw_waiting_list_count": waiting_count,
-            "deaths_last_month": deaths_last_month,
-            "total_registered_donors": BASE_REGISTERED + total_donors,
-            "lives_saved_per_donor": 8,
-            # landing-page counters
-            "hospitals_count": hospitals_count,
-            "governorates_count": governorates_count,
-            "active_users_count": active_users_count,
-        }
-    )
+    payload = {
+        # legacy donor / waiting-list counters — still aggregate-only
+        "waiting_list_count": 847 if waiting_count < 50 else waiting_count,
+        "raw_waiting_list_count": waiting_count,
+        "deaths_last_month": deaths_last_month,
+        "total_registered_donors": BASE_REGISTERED + total_donors,
+        "lives_saved_per_donor": 8,
+        # landing-page counters
+        "hospitals_count": hospitals_count,
+        "governorates_count": governorates_count,
+        "active_users_count": active_users_count,
+    }
+    cache.set("portal:stats", payload, 60)
+    return Response(payload)
 
 
 class FAQList(generics.ListAPIView):
