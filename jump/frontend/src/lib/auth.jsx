@@ -1,7 +1,14 @@
 import { createContext, useContext, useMemo, useState } from "react";
 import { api, clearSession, getStoredUser, setSession } from "./api";
 
-const AuthCtx = createContext(null);
+const EMPTY_AUTH = {
+  user: null,
+  ready: true,
+  login: async () => { throw new Error("AuthProvider not mounted"); },
+  logout: () => {},
+};
+
+const AuthCtx = createContext(EMPTY_AUTH);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(getStoredUser());
@@ -24,5 +31,5 @@ export function AuthProvider({ children }) {
 }
 
 export function useAuth() {
-  return useContext(AuthCtx);
+  return useContext(AuthCtx) || EMPTY_AUTH;
 }
