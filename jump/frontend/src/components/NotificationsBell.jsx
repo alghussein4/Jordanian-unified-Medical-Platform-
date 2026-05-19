@@ -34,7 +34,9 @@ export function NotificationsBell() {
     try {
       const { data } = await api.get("/notifications/unread-count/");
       setUnread(data.unread || 0);
-    } catch {}
+    } catch (_e) {
+      // unread count is best-effort
+    }
   }
 
   async function loadList() {
@@ -54,7 +56,9 @@ export function NotificationsBell() {
       await api.post(`/notifications/${id}/read/`, {});
       setItems((it) => it.map((x) => (x.id === id ? { ...x, is_read: true, status: "read" } : x)));
       loadCount();
-    } catch {}
+    } catch (_e) {
+      // mark-read is best-effort
+    }
   }
 
   useEffect(() => {

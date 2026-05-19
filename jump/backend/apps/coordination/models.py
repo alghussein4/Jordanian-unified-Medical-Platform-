@@ -2,7 +2,7 @@ from django.conf import settings
 from django.db import models
 
 # Re-exported here for any caller that prefers the spec-canonical location.
-from apps.common.donor_status import DONOR_PATIENT_STATUS  # noqa: F401
+from apps.common.donor_status import DONOR_PATIENT_STATUS  # noqa: F401 pylint: disable=unused-import
 
 
 DONOR_KIND = (

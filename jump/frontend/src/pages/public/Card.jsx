@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
-import { Card, Button, Badge, LoadingBlock } from "../../components/UI";
+import { Card, Button, LoadingBlock } from "../../components/UI";
 import { Icon } from "../../components/Icons";
 import { api } from "../../lib/api";
 import { useT } from "../../lib/i18n";

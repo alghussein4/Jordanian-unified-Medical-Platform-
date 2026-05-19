@@ -18,7 +18,7 @@ const APP_VERSION = "v2.4.1 · 2026";
 
 export default function Landing() {
   const { user, login } = useAuth();
-  const { t, lang, setLang } = useT();
+  const { t, lang, setLang: _setLang } = useT();
   const nav = useNavigate();
 
   const [role, setRole] = useState("DOCTOR");
@@ -450,7 +450,7 @@ function Benefit({ icon: IconCmp, title, body }) {
   );
 }
 
-function DonorCardPreview({ name, organs, t, lang }) {
+function DonorCardPreview({ name, organs, t, lang: _lang }) {
   const labelCard = t ? t("donor_card_label") : "Organ donor card";
   const labelVerified = t ? t("donor_card_verified") : "VERIFIED";
   const labelHolder = t ? t("donor_card_holder") : "Holder";

@@ -1,6 +1,8 @@
 from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
 
+from apps.common.permissions import IsMoh
+
 from .models import (
     Governorate,
     HospitalReadinessSnapshot,
@@ -15,7 +17,6 @@ from .serializers import (
     WaitingListMortalitySerializer,
     OutbreakAlertSerializer,
 )
-from apps.common.permissions import IsMoh
 
 
 # Surveillance is a national-oversight feature — only the Ministry of Health

@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import axios from "axios";
 import { useT } from "../../lib/i18n";
 import { Button, Card, Badge } from "../../components/UI";

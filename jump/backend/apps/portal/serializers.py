@@ -1,10 +1,11 @@
 from rest_framework import serializers
-from .models import DonorRegistration, PortalFAQ
+
 from apps.patients.serializers import (
     validate_arabic_name,
     validate_english_name,
     validate_national_id,
 )
+from .models import DonorRegistration, PortalFAQ
 
 
 class DonorRegistrationSerializer(serializers.ModelSerializer):

@@ -26,7 +26,7 @@ const HOSPITAL_STAFF_ROLES = new Set([
   "DOCTOR", "LAB_TECH", "NURSE", "RADIOLOGIST", "NEUROLOGIST", "HOSPITAL_COORDINATOR",
 ]);
 
-const ROLE_TONE = {
+const _ROLE_TONE = {
   DOCTOR: "info",
   LAB_TECH: "success",
   NURSE: "info",
@@ -187,7 +187,7 @@ export default function Users() {
     }
   }
 
-  async function changeRole(u, role) {
+  async function _changeRole(u, role) {
     if (u.role === role) return;
     if (u.id === me?.id) return;
     try {

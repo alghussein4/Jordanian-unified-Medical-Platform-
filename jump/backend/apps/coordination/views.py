@@ -16,7 +16,6 @@ from .models import (
     FamilyConsentPackage,
     LivingDonorApplication,
     LivingDonorProfile,
-    LivingDonorWorkup,
     Match,
     TransplantReadinessScore,
     WaitingListEntry,
@@ -356,7 +355,7 @@ class MatchViewSet(viewsets.ModelViewSet):
         return super().destroy(request, *args, **kwargs)
 
     @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated, IsMoh])
-    def approve(self, request, pk=None):
+    def approve(self, request, pk=None):  # pylint: disable=unused-argument
         match = self.get_object()
         before = MatchSerializer(match).data
         match.status = "approved"
@@ -383,7 +382,7 @@ class MatchViewSet(viewsets.ModelViewSet):
         return Response(MatchSerializer(match).data)
 
     @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated, IsMoh])
-    def connect(self, request, pk=None):
+    def connect(self, request, pk=None):  # pylint: disable=unused-argument
         match = self.get_object()
         before = MatchSerializer(match).data
         match.status = "connected"
@@ -654,9 +653,9 @@ class BrainDeathByPatientView(generics.RetrieveAPIView):
             return BrainDeathConfirmation.objects.select_related(
                 "patient", "certifying_hospital",
             ).get(patient=patient)
-        except BrainDeathConfirmation.DoesNotExist:
+        except BrainDeathConfirmation.DoesNotExist as exc:
             from rest_framework.exceptions import NotFound
-            raise NotFound("No brain-death confirmation exists for this patient.")
+            raise NotFound("No brain-death confirmation exists for this patient.") from exc
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -755,7 +754,7 @@ class LivingDonorApplicationViewSet(viewsets.ModelViewSet):
             )
 
     @action(detail=True, methods=["get", "post"], url_path="workup")
-    def workup(self, request, pk=None):
+    def workup(self, request, pk=None):  # pylint: disable=unused-argument
         app = self.get_object()
         if request.method == "GET":
             items = app.workup_items.all()
@@ -787,12 +786,11 @@ class LivingDonorApplicationViewSet(viewsets.ModelViewSet):
 #  above and is unchanged.
 # ──────────────────────────────────────────────────────────────────────────
 
-from .services import (  # noqa: E402  — kept at bottom to avoid cycles at import time
+from .services import (  # noqa: E402  pylint: disable=wrong-import-position
     rank_kidney_recipients,
     rank_liver_recipients,
     compute_epts,
     compute_liver_priority,
-    abo_compatible,
 )
 
 

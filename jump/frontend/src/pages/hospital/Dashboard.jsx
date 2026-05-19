@@ -10,7 +10,7 @@ export default function Dashboard() {
   const { t } = useT();
   const [patients, setPatients] = useState([]);
   const [matches, setMatches] = useState([]);
-  const [waiting, setWaiting] = useState([]);
+  const [_waiting, setWaiting] = useState([]);
 
   useEffect(() => {
     Promise.all([

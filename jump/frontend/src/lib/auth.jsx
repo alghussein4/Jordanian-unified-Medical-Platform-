@@ -1,11 +1,11 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 import { api, clearSession, getStoredUser, setSession } from "./api";
 
 const AuthCtx = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(getStoredUser());
-  const [ready, setReady] = useState(true);
+  const [ready, _setReady] = useState(true);
 
   async function login(email, password) {
     const { data } = await api.post("/auth/login", { email, password });

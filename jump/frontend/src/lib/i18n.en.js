@@ -335,7 +335,6 @@ export const en = {
   bd_update: "Save changes",
   bd_saved: "Saved.",
   bd_complete: "All criteria met",
-  bd_same_user_warn: "Two different neurologists are required for confirmation.",
   bd_clinical: "Clinical findings",
   bd_two_neuro: "Two-neurologist confirmation",
   bd_checklist: "Protocol checklist",

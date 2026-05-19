@@ -1,4 +1,3 @@
-import { useEffect, useRef } from "react";
 import { MapContainer, TileLayer, CircleMarker, Tooltip, GeoJSON } from "react-leaflet";
 
 const JORDAN_CENTER = [31.5, 36.5];

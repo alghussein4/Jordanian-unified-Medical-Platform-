@@ -60,7 +60,7 @@ api.interceptors.response.use(
         orig.headers = orig.headers || {};
         orig.headers.Authorization = `Bearer ${newAccess}`;
         return api.request(orig);
-      } catch (e) {
+      } catch (_e) {
         clearSession();
         throw error;
       }

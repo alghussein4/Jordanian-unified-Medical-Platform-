@@ -39,7 +39,7 @@ const NORMAL_RANGES = {
 };
 
 export default function OcrImaging() {
-  const { t } = useT();
+  const { t: _t } = useT();
   const [patients, setPatients] = useState([]);
   const [patientId, setPatientId] = useState("");
   const [file, setFile] = useState(null);
@@ -90,7 +90,7 @@ export default function OcrImaging() {
       });
       setAnswer(data);
       setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
-    } catch (err) {
+    } catch (_err) {
       setAnswer({ answer: "Failed to get an answer. Please try again.", citations: [], model_used: "error" });
     } finally {
       setAsking(false);
@@ -132,7 +132,7 @@ export default function OcrImaging() {
               <label>Report file</label>
               <input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => setFile(e.target.files?.[0] || null)} />
               <p className="text-xs text-muted mt-1">
-                Include "kidney" or "liver" in the filename for best field extraction. Supports PDF, JPG, PNG.
+                Include &quot;kidney&quot; or &quot;liver&quot; in the filename for best field extraction. Supports PDF, JPG, PNG.
               </p>
             </div>
             <Button type="submit" disabled={busy || !patientId || !file}>
@@ -242,7 +242,7 @@ export default function OcrImaging() {
                       {doc.raw_text}
                     </pre>
                   ) : (
-                    <p className="text-sm text-muted">Raw OCR text is only available for ultrasound reports uploaded with "kidney" or "liver" in the filename.</p>
+                    <p className="text-sm text-muted">Raw OCR text is only available for ultrasound reports uploaded with &quot;kidney&quot; or &quot;liver&quot; in the filename.</p>
                   )}
                 </div>
               )}
@@ -250,7 +250,7 @@ export default function OcrImaging() {
               {tab === "ask" && (
                 <div>
                   {!answer && !asking && (
-                    <p className="text-sm text-muted">Use the "Ask a clinical question" panel on the left to query this patient's reports.</p>
+                    <p className="text-sm text-muted">Use the &quot;Ask a clinical question&quot; panel on the left to query this patient&apos;s reports.</p>
                   )}
                   {asking && <LoadingBlock label="Reading the reports…" />}
                   {answer && (
@@ -266,7 +266,7 @@ export default function OcrImaging() {
                           <p className="text-xs font-semibold text-muted uppercase tracking-wide mb-2">Sources used</p>
                           {answer.citations.map((c, i) => (
                             <blockquote key={i} className="border-l-2 border-primary pl-3 text-xs text-muted italic mb-1">
-                              "{c}"
+                              &ldquo;{c}&rdquo;
                             </blockquote>
                           ))}
                         </div>

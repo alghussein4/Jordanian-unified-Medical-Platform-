@@ -46,7 +46,6 @@ export default function NewPatient() {
     } finally { setSaving(false); }
   }
 
-  const Err = ({ msg }) => msg ? <p className="text-xs text-[var(--color-danger)] mt-1">{msg}</p> : null;
 
   return (
     <div>
@@ -63,7 +62,7 @@ export default function NewPatient() {
               onChange={(e)=>setForm({...form, national_id: e.target.value})}
               required
             />
-            <Err msg={errors.national_id} />
+            {errors.national_id && <p className="text-xs text-[var(--color-danger)] mt-1">{errors.national_id}</p>}
           </div>
           <div>
             <label>Date of birth</label>
@@ -75,7 +74,7 @@ export default function NewPatient() {
               onChange={(e)=>setForm({...form, dob: e.target.value})}
               required
             />
-            <Err msg={errors.dob} />
+            {errors.dob && <p className="text-xs text-[var(--color-danger)] mt-1">{errors.dob}</p>}
           </div>
           <div>
             <label>Full name (English)</label>
@@ -85,7 +84,7 @@ export default function NewPatient() {
               onChange={(e)=>setForm({...form, full_name_en: e.target.value})}
               required
             />
-            <Err msg={errors.full_name_en} />
+            {errors.full_name_en && <p className="text-xs text-[var(--color-danger)] mt-1">{errors.full_name_en}</p>}
           </div>
           <div>
             <label>الاسم الكامل (Arabic)</label>
@@ -96,7 +95,7 @@ export default function NewPatient() {
               onKeyDown={arNameKeyDown}
               onChange={(e)=>setForm({...form, full_name_ar: e.target.value})}
             />
-            <Err msg={errors.full_name_ar} />
+            {errors.full_name_ar && <p className="text-xs text-[var(--color-danger)] mt-1">{errors.full_name_ar}</p>}
           </div>
           <div>
             <label>Blood type</label>

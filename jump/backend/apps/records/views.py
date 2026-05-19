@@ -2,17 +2,18 @@ import hashlib
 import logging
 import time
 from django.utils import timezone
-from rest_framework import viewsets, status, generics
+from rest_framework import viewsets
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from apps.notifications import notify
+from apps.patients.models import Patient
+
 from .models import Document, ExtractedField, ImagingFinding, OrganViabilityAssessment
 from .serializers import DocumentSerializer, OrganViabilityAssessmentSerializer
 from .vision_ai import analyse_image, VisionUnavailable
-from apps.patients.models import Patient
-from apps.notifications import notify
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +232,8 @@ class DocumentViewSet(viewsets.ModelViewSet):
             )
 
             if is_ultrasound and file_bytes:
-                import tempfile, os as _os
+                import tempfile
+                import os as _os
                 from apps.records.services.ocr import extract_text
                 from apps.records.services.extractor import detect_organ_focus, extract_all_fields
                 from apps.records.services.embeddings import chunk_text, embed_batch

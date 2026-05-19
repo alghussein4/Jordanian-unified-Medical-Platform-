@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { useT } from "../../lib/i18n";
-import { Card, PageHeader, Badge, BloodPill, LoadingBlock } from "../../components/UI";
+import { Card, PageHeader, BloodPill, LoadingBlock } from "../../components/UI";
 import { Icon } from "../../components/Icons";
 
 function InfoRow({ label, value }) {

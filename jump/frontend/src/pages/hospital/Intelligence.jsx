@@ -12,7 +12,6 @@ const TABS = [
 ];
 
 const ORGANS = ["kidney", "liver"];
-const VERDICT_TONE = { suitable: "success", caution: "warning", not_suitable: "danger" };
 
 export default function Intelligence() {
   const { t } = useT();
@@ -178,7 +177,7 @@ export default function Intelligence() {
   );
 }
 
-function Mini({ label, value, tone }) {
+function Mini({ label, value, tone: _tone }) {
   return (
     <div className="rounded-xl border border-border p-3">
       <p className="text-xs uppercase tracking-wider text-muted">{label}</p>

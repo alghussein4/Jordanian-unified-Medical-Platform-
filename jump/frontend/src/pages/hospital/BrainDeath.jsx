@@ -76,7 +76,8 @@ export default function BrainDeath() {
     }
   }
 
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [patientId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [patientId]);
 
   function confirmAs(slot) {
     const now = isoNow();
