@@ -44,6 +44,16 @@ class JumpTokenObtainPairSerializer(TokenObtainPairSerializer):
         data["user"] = UserSerializer(self.user).data
         return data
 
+    # TokenObtainPairSerializer is a Serializer (not ModelSerializer), so the
+    # base abstract create/update have no meaningful default. Provide stubs to
+    # satisfy abstract-method without changing behavior — login never calls
+    # them (it goes through validate()).
+    def create(self, validated_data):
+        raise NotImplementedError("Token serializer does not support create().")
+
+    def update(self, instance, validated_data):
+        raise NotImplementedError("Token serializer does not support update().")
+
 
 class MohHospitalAssignmentSerializer(serializers.ModelSerializer):
     moh_user_email = serializers.CharField(source="moh_user.email", read_only=True)

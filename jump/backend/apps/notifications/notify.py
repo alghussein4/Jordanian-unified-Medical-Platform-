@@ -69,7 +69,7 @@ def _build_body(event, recipient_user, case_id, case_type, extra):
 
 
 def send(trigger_event, recipient_user, case_id=None, case_type="",
-         sender_user=None, extra_context=None):
+         *, sender_user=None, extra_context=None):
     """Build + log a notification. Never raises; returns the row or None."""
     if recipient_user is None:
         return None

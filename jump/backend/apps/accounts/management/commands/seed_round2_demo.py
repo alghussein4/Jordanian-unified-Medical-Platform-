@@ -82,6 +82,7 @@ class Command(BaseCommand):
     help = "Seed Round-2 demo data (idempotent)."
 
     @transaction.atomic
+    # pylint: disable=unused-argument,too-many-branches,too-many-statements
     def handle(self, *args, **opts):
         khmc = _khmc()
         if not khmc:
@@ -190,7 +191,7 @@ class Command(BaseCommand):
         n2 = User.objects.filter(email="sara.tarawneh@jump.jo").first()
         bd_patient = next((p for p in patients if not hasattr(p, "brain_death")), None)
         if bd_patient:
-            bd, created = BrainDeathConfirmation.objects.get_or_create(
+            _bd, created = BrainDeathConfirmation.objects.get_or_create(
                 patient=bd_patient,
                 defaults={
                     "gcs_score": 3,
@@ -242,7 +243,7 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS("Round-2 demo seed complete."))
 
     # ------------------------------------------------------------------
-    def _seed_living_donor(self, *, donor, recipient, doctor, hospital,
+    def _seed_living_donor(self, *, donor, recipient, doctor, hospital,  # pylint: disable=unused-argument
                            kind, relationship, organs, status,
                            workup_completed, workup_total):
         app, created = LivingDonorApplication.objects.get_or_create(
@@ -265,7 +266,7 @@ class Command(BaseCommand):
         # Workup items
         types = ["blood_typing", "hla", "creatinine", "ct_abdomen"][:workup_total]
         for i, t in enumerate(types):
-            wkup, _ = LivingDonorWorkup.objects.get_or_create(
+            _wkup, _created = LivingDonorWorkup.objects.get_or_create(
                 application=app, test_type=t,
                 defaults={
                     "result_summary": "Within normal limits." if i < workup_completed else "",

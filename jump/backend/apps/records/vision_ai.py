@@ -76,7 +76,7 @@ def _client():
     try:
         from anthropic import Anthropic
     except ImportError as e:
-        raise VisionUnavailable(f"anthropic package not installed: {e}")
+        raise VisionUnavailable(f"anthropic package not installed: {e}") from e
     return Anthropic(base_url=base_url, api_key=api_key)
 
 
@@ -110,14 +110,14 @@ def _extract_json(text: str) -> dict:
         # Find the first {...} block.
         match = re.search(r"\{.*\}", text, re.DOTALL)
         if not match:
-            raise VisionUnavailable("Model reply did not contain a JSON object")
+            raise VisionUnavailable("Model reply did not contain a JSON object") from None
         try:
             return json.loads(match.group(0))
         except json.JSONDecodeError as e:
-            raise VisionUnavailable(f"JSON parse failed: {e}")
+            raise VisionUnavailable(f"JSON parse failed: {e}") from e
 
 
-def analyse_image(
+def analyse_image(  # pylint: disable=too-many-branches
     image_bytes: bytes,
     content_type: str | None,
     filename: str,
@@ -166,7 +166,7 @@ def analyse_image(
         )
     except Exception as e:
         logger.exception("Anthropic vision call failed")
-        raise VisionUnavailable(f"Anthropic call failed: {e}")
+        raise VisionUnavailable(f"Anthropic call failed: {e}") from e
 
     # Claude returns a list of content blocks; we want the first text block.
     text = ""

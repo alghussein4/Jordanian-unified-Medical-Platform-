@@ -81,7 +81,7 @@ Rules:
 
 
 # Round-3 hook: replace this with a real OCR provider.
-def _mock_ocr_text(filename, file_bytes):
+def _mock_ocr_text(filename, _file_bytes):
     """Return canned but plausible plain text representing the document."""
     name = (filename or "untitled").lower()
     if any(k in name for k in ("lab", "blood", "cbc", "panel")):
@@ -209,7 +209,7 @@ def _date_or_now(s):
         return timezone.now()
 
 
-def _persist(patient, structured, source_doc, user):
+def _persist(patient, structured, source_doc, user):  # pylint: disable=too-many-branches
     """Write rows to Patient / MedicalHistoryEntry / ExtractedField.
     Returns the count of rows written (incl. patient updates)."""
     from apps.patients.models import MedicalHistoryEntry

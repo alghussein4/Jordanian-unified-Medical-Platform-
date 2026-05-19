@@ -17,6 +17,8 @@ export default function PatientHospitals() {
         setError(err?.response?.data?.detail || t("patient_no_record"));
       })
       .finally(() => setLoading(false));
+    // One-shot fetch on mount; `t` is only used inside the catch handler.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (loading) return <div className="p-6"><LoadingBlock label={t("loading")} /></div>;

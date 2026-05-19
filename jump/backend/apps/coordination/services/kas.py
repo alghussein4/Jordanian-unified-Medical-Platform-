@@ -95,7 +95,7 @@ class KdpiResult:
     missing_fields: list[str]
 
 
-def compute_kdpi(
+def compute_kdpi(  # pylint: disable=too-many-branches,too-many-statements
     *,
     age: Optional[int],
     height_cm: Optional[float],

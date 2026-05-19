@@ -1,7 +1,7 @@
 from .models import AuditEntry
 
 
-def record(request, action: str, entity_type: str, entity_id, before=None, after=None):
+def record(request, action: str, entity_type: str, entity_id, *, before=None, after=None):
     """Persist an AuditEntry. Best-effort, swallows errors."""
     try:
         ip = ""

@@ -157,7 +157,7 @@ class DocumentViewSet(viewsets.ModelViewSet):
         if document.patient.hospital_id != user.hospital_id:
             raise PermissionDenied("You do not have access to this document.")
 
-    def create(self, request, *args, **kwargs):
+    def create(self, request, *args, **kwargs):  # pylint: disable=too-many-branches,too-many-statements
         patient_id = request.data.get("patient")
         kind = request.data.get("kind", "lab_report")
         file = request.FILES.get("file")

@@ -60,7 +60,7 @@ class UserAdminViewSet(viewsets.ModelViewSet):
         if hospital:
             qs = qs.filter(hospital_id=hospital)
         if active in ("true", "false"):
-            qs = qs.filter(is_active=(active == "true"))
+            qs = qs.filter(is_active=active == "true")
         return qs
 
     def create(self, request, *args, **kwargs):

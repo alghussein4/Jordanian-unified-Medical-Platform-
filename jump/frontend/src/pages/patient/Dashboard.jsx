@@ -52,6 +52,9 @@ export default function PatientDashboard() {
         setError(msg || t("patient_load_failed"));
       })
       .finally(() => setLoading(false));
+    // One-shot fetch on mount; `t` is only used inside the catch handler and
+    // re-running this effect on locale changes would re-fetch unnecessarily.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (loading) return <div className="p-6"><LoadingBlock label={t("loading")} /></div>;

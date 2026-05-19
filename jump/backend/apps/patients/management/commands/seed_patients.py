@@ -245,7 +245,7 @@ class Command(BaseCommand):
             help="Delete previously seeded synthetic patients before re-seeding.",
         )
 
-    def handle(self, *args, **options):
+    def handle(self, *args, **options):  # pylint: disable=too-many-statements
         count = options["count"]
 
         if options["clear"]:
@@ -271,7 +271,7 @@ class Command(BaseCommand):
         liver_pool = LIVER_DIAGNOSES * 10
         other_pool = OTHER_DIAGNOSES * 10
 
-        for i in range(count):
+        for _i in range(count):
             sex = random.choice(["M", "F"])
             if sex == "M":
                 first_en = random.choice(MALE_FIRST)
@@ -295,16 +295,16 @@ class Command(BaseCommand):
 
             patient, created = Patient.objects.get_or_create(
                 national_id=nid,
-                defaults=dict(
-                    full_name_en=full_name_en,
-                    full_name_ar=full_name_ar,
-                    dob=dob,
-                    blood_type=blood_type,
-                    sex=sex,
-                    governorate=governorate,
-                    hospital=hospital,
-                    donor_status=donor_status,
-                ),
+                defaults={
+                    "full_name_en": full_name_en,
+                    "full_name_ar": full_name_ar,
+                    "dob": dob,
+                    "blood_type": blood_type,
+                    "sex": sex,
+                    "governorate": governorate,
+                    "hospital": hospital,
+                    "donor_status": donor_status,
+                },
             )
 
             if not created:

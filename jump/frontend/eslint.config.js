@@ -30,8 +30,21 @@ export default [
       "react/prop-types": "off",
       "react-refresh/only-export-components": "warn",
       "no-unused-vars": ["warn", { argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" }],
-      "react-hooks/set-state-in-effect": "warn",
+      // The "fetch + setLoading" pattern at the top of useEffect bodies is
+      // intentional throughout this codebase and rewriting it would be high
+      // churn for no behavior change. The rule is opinionated and not part of
+      // react-hooks/recommended.
+      "react-hooks/set-state-in-effect": "off",
       "react-hooks/exhaustive-deps": "warn",
+    },
+  },
+  {
+    // Context providers in /lib intentionally co-export their hook + provider.
+    // Splitting them into separate files purely to satisfy fast-refresh would
+    // hurt readability.
+    files: ["src/lib/auth.jsx", "src/lib/i18n.jsx"],
+    rules: {
+      "react-refresh/only-export-components": "off",
     },
   },
 ];

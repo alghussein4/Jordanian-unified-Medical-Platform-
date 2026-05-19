@@ -4,9 +4,10 @@ Creates demo hospitals, doctors, lab techs, and 10 patients with full data.
 Safe to re-run — uses get_or_create throughout.
 """
 
+from datetime import date, timedelta
+
 from django.core.management.base import BaseCommand
 from django.utils import timezone
-from datetime import date, timedelta
 
 from apps.accounts.models import Hospital, User
 from apps.patients.models import Patient, MedicalHistoryEntry, Relative
@@ -281,7 +282,7 @@ PATIENTS_DATA = [
 class Command(BaseCommand):
     help = "Seed demo data: hospitals, doctors, lab techs, and 10 patients with full records."
 
-    def handle(self, *args, **options):
+    def handle(self, *args, **options):  # pylint: disable=too-many-statements
         self.stdout.write(self.style.MIGRATE_HEADING("\n=== JUMP Demo Seed ===\n"))
 
         # ── Hospitals ────────────────────────────────────────────────────────

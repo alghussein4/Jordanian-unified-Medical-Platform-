@@ -20,10 +20,11 @@ export function severityFor(remaining, window) {
 export function useCountdown(initialSeconds) {
   const [seconds, setSeconds] = useState(initialSeconds || 0);
   useEffect(() => { setSeconds(initialSeconds || 0); }, [initialSeconds]);
+  const running = seconds > 0;
   useEffect(() => {
-    if (!seconds || seconds <= 0) return;
+    if (!running) return undefined;
     const id = setInterval(() => setSeconds((s) => Math.max(0, s - 1)), 1000);
     return () => clearInterval(id);
-  }, [seconds > 0]);
+  }, [running]);
   return seconds;
 }

@@ -4,6 +4,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied, NotFound
 
+from apps.common.permissions import IsMoh, IsHospitalStaff, IsPatient
 from apps.records.models import ExtractedField
 from .models import Patient, MedicalHistoryEntry, Relative
 from .serializers import (
@@ -14,7 +15,6 @@ from .serializers import (
     RelativeSerializer,
     HospitalSimpleSerializer,
 )
-from apps.common.permissions import IsMoh, IsHospitalStaff, IsPatient
 
 
 class IsMohOrHospitalStaff(IsAuthenticated):
@@ -69,7 +69,7 @@ class PatientViewSet(viewsets.ModelViewSet):
         return super().destroy(request, *args, **kwargs)
 
     @action(detail=True, methods=["get"], url_path="history")
-    def history(self, request, pk=None):
+    def history(self, request, pk=None):  # pylint: disable=unused-argument
         patient = self.get_object()
         self._assert_same_hospital(patient)
         entries = MedicalHistoryEntry.objects.filter(patient=patient)
@@ -84,8 +84,8 @@ class _PatientPortalBase(generics.GenericAPIView):
     def _get_patient(self):
         try:
             return self.request.user.patient_record
-        except Patient.DoesNotExist:
-            raise NotFound("No medical record is linked to this account yet.")
+        except Patient.DoesNotExist as exc:
+            raise NotFound("No medical record is linked to this account yet.") from exc
 
 
 class MyProfileView(_PatientPortalBase, generics.RetrieveAPIView):
