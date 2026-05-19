@@ -786,12 +786,11 @@ class LivingDonorApplicationViewSet(viewsets.ModelViewSet):
 #  above and is unchanged.
 # ──────────────────────────────────────────────────────────────────────────
 
-from .services import (  # noqa: E402  — kept at bottom to avoid cycles at import time
+from .services import (  # noqa: E402  pylint: disable=wrong-import-position
     rank_kidney_recipients,
     rank_liver_recipients,
     compute_epts,
     compute_liver_priority,
-    abo_compatible,
 )
 
 

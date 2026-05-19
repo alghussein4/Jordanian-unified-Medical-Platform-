@@ -15,11 +15,6 @@ from apps.surveillance.models import WaitingListMortality
 
 from .models import DonorRegistration, PortalFAQ
 from .serializers import DonorRegistrationSerializer, DonorCardSerializer, PortalFAQSerializer
-from apps.accounts.models import Hospital, User
-from apps.coordination.models import WaitingListEntry, Donor
-from apps.patients.models import Patient
-from apps.surveillance.models import WaitingListMortality
-from apps.common.audit import record
 
 
 class PortalRegistrationThrottle(AnonRateThrottle):
@@ -180,21 +175,6 @@ def stats(request):
     active_users_count = (
         User.objects.filter(is_active=True).count() + Patient.objects.count()
     )
-
-    payload = {
-        # legacy donor / waiting-list counters — still aggregate-only
-        "waiting_list_count": 847 if waiting_count < 50 else waiting_count,
-        "raw_waiting_list_count": waiting_count,
-        "deaths_last_month": deaths_last_month,
-        "total_registered_donors": BASE_REGISTERED + total_donors,
-        "lives_saved_per_donor": 8,
-        # landing-page counters
-        "hospitals_count": hospitals_count,
-        "governorates_count": governorates_count,
-        "active_users_count": active_users_count,
-    }
-    cache.set("portal:stats", payload, 60)
-    return Response(payload)
 
     payload = {
         # legacy donor / waiting-list counters — still aggregate-only
