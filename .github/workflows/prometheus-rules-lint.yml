@@ -1,0 +1,71 @@
+name: Lint Prometheus rule files
+
+on:
+  pull_request:
+    paths:
+      - "jump/backend/ops/prometheus/**"
+      - ".github/workflows/prometheus-rules-lint.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "jump/backend/ops/prometheus/**"
+      - ".github/workflows/prometheus-rules-lint.yml"
+
+jobs:
+  promtool-check-rules:
+    name: promtool check rules
+    runs-on: ubuntu-latest
+    env:
+      # Pin promtool to a known-good version so a Prometheus release that
+      # tightens its parser does not silently start failing this job on
+      # unrelated PRs. Bump deliberately, alongside the staging Prometheus.
+      PROMETHEUS_VERSION: "2.55.1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install promtool
+        run: |
+          set -euo pipefail
+          curl -sSL -o /tmp/prom.tar.gz \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
+          tar -xzf /tmp/prom.tar.gz -C /tmp
+          sudo install -m 0755 "/tmp/prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool" /usr/local/bin/promtool
+          promtool --version
+
+      - name: promtool check rules
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          rule_files=()
+          other_files=()
+          for f in jump/backend/ops/prometheus/*.yml jump/backend/ops/prometheus/*.yaml; do
+            # Rule files have a top-level `groups:` key. Other Prometheus
+            # config fragments in this directory (scrape_configs,
+            # remote_write) are not valid input for `promtool check rules`
+            # and would fail it with a misleading parse error, so skip them
+            # here. They are validated at Prometheus reload time on the
+            # ops cluster.
+            if grep -Eq '^groups:[[:space:]]*$' "$f"; then
+              rule_files+=("$f")
+            else
+              other_files+=("$f")
+            fi
+          done
+
+          if [ "${#other_files[@]}" -gt 0 ]; then
+            echo "Skipping non-rule Prometheus config fragments:"
+            printf '  %s\n' "${other_files[@]}"
+          fi
+
+          if [ "${#rule_files[@]}" -eq 0 ]; then
+            echo "No Prometheus rule files found under jump/backend/ops/prometheus/." >&2
+            echo "Expected at least one file with a top-level 'groups:' key." >&2
+            exit 1
+          fi
+
+          echo "Linting rule files:"
+          printf '  %s\n' "${rule_files[@]}"
+          promtool check rules "${rule_files[@]}"

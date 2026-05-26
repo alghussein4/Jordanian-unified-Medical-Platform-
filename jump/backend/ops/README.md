@@ -29,7 +29,15 @@ counter they observe.
   `AuditRecordFailuresPage` alert rules, broken down by `action` and
   `entity_type`. Thresholds match the guidance in
   `apps/common/AUDIT_METRICS.md`. Update the `runbook` annotation URL
-  to point at your runbook before loading.
+  to point at your runbook before loading. Every PR that touches a
+  rule file in this directory is linted in CI by
+  `.github/workflows/prometheus-rules-lint.yml`, which runs
+  `promtool check rules` against any file with a top-level `groups:`
+  key — invalid YAML, unknown duration units, missing required alert
+  fields, or unparseable PromQL fail the PR check instead of breaking
+  the staging canary import at module load. Reproduce locally with
+  `promtool check rules jump/backend/ops/prometheus/audit_alerts.yml`
+  before pushing if you are editing alert rules.
 - `grafana/audit_trail_dashboard.json` — importable Grafana dashboard
   with the `rate(audit_record_failures_total[5m])` panel on-call uses
   to confirm "normal = flat zero" at a glance, plus a 1h total and a
