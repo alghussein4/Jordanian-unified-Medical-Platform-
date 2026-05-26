@@ -532,6 +532,155 @@ class MatchedRouteLineNumbersTests(SimpleTestCase):
         )
 
 
+class MalformedConfigErrorLocationTests(SimpleTestCase):
+    """When the simulator rejects a config it must point at the
+    offending route by index + source line, the same way successful
+    dispatches do — otherwise on-call gets the old "count routes
+    from the top" problem in the malformed-config path that the
+    line-number annotation was meant to solve everywhere else."""
+
+    def test_non_root_route_missing_receiver_includes_index_and_line(self):
+        """The "non-root route has no receiver" branch is the one the
+        task spec calls out. It is defensive — ``resolve_dispatch``
+        always supplies a non-None ``inherited_receiver`` to the
+        first level of children — so we exercise ``_dispatch``
+        directly with ``inherited_receiver=None`` to model the
+        scenario the guard exists to catch (e.g. a future refactor
+        that loses receiver inheritance somewhere mid-tree). The
+        ValueError must name the offending route by index in its
+        parent's ``routes`` list AND by source line so on-call can
+        open the staging Alertmanager config straight at the right
+        place."""
+        raw = (
+            "route:\n"                          # L1
+            "  receiver: default\n"             # L2
+            "  routes:\n"                       # L3
+            "    - matchers:\n"                 # L4  ← routes[0]: has its own receiver
+            "        - 'action=~\"drill\\..*\"'\n"  # L5
+            "      receiver: drill-channel\n"   # L6
+            "    - match:\n"                    # L7  ← routes[1]: NO receiver — the offender
+            "        severity: page\n"          # L8
+        )
+        config = alertmanager_routing.load_config_with_lines(raw)
+        offender = config["route"]["routes"][1]
+        # Drive _dispatch directly on the offending route with
+        # ``inherited_receiver=None`` and the same ``route_index``
+        # it would carry when reached via its parent's iteration.
+        # That's the exact state the defensive guard exists for:
+        # a future refactor that lets a receiver-less route be
+        # dispatched without inheriting one from above.
+        with self.assertRaises(ValueError) as ctx:
+            alertmanager_routing._dispatch(
+                offender,
+                {"severity": "page"},
+                inherited_receiver=None,
+                prefix=(),
+                route_index=1,
+            )
+        msg = str(ctx.exception)
+        self.assertIn("routes[1]", msg)
+        self.assertIn("@ L7", msg)
+        self.assertIn("no receiver", msg)
+
+    def test_non_root_missing_receiver_without_line_info_still_carries_index(self):
+        """Plain-dict configs (programmatic callers, older tests)
+        have no line info; the index annotation must still appear,
+        and the ``@ L<n>`` suffix must be dropped rather than
+        emitted with a misleading synthetic value."""
+        offender = {"match": {"severity": "page"}}  # no receiver
+        with self.assertRaises(ValueError) as ctx:
+            alertmanager_routing._dispatch(
+                offender,
+                {"severity": "page"},
+                inherited_receiver=None,
+                prefix=(),
+                route_index=2,
+            )
+        msg = str(ctx.exception)
+        self.assertIn("routes[2]", msg)
+        self.assertNotIn("@ L", msg)
+        self.assertIn("no receiver", msg)
+
+    def test_unparseable_matcher_includes_route_location(self):
+        """A matcher string the simulator can't parse must surface
+        the offending route's location, not just the raw matcher
+        text — the matcher alone doesn't tell on-call which route
+        in the file to edit."""
+        raw = (
+            "route:\n"                          # L1
+            "  receiver: default\n"             # L2
+            "  routes:\n"                       # L3
+            "    - matchers:\n"                 # L4  ← routes[0]
+            "        - 'this is not a matcher'\n"  # L5
+            "      receiver: drill-channel\n"   # L6
+        )
+        config = alertmanager_routing.load_config_with_lines(raw)
+        with self.assertRaises(ValueError) as ctx:
+            resolve_dispatch(config, PAGE_CANARY_ALERT_LABELS)
+        msg = str(ctx.exception)
+        self.assertIn("routes[0]", msg)
+        self.assertIn("@ L4", msg)
+        self.assertIn("unparseable matcher", msg)
+
+    def test_root_missing_receiver_includes_source_line(self):
+        """The top-level no-receiver branch must also carry the root
+        mapping's source line — same reason: don't make on-call
+        eyeball the top of the file to find the missing key."""
+        raw = (
+            "route:\n"            # L1
+            "  group_by: []\n"    # L2  ← root mapping starts here (no receiver key anywhere)
+            "  routes: []\n"      # L3
+        )
+        config = alertmanager_routing.load_config_with_lines(raw)
+        with self.assertRaises(ValueError) as ctx:
+            resolve_dispatch(config, PAGE_CANARY_ALERT_LABELS)
+        msg = str(ctx.exception)
+        self.assertIn("root route", msg)
+        self.assertIn("@ L2", msg)
+        self.assertIn("no receiver", msg)
+
+
+class RoutingSimulatorRejectionPostsLocationTests(SimpleTestCase):
+    """The ``except ValueError`` branch in
+    ``check_audit_page_canary_routing`` must surface the location
+    annotation verbatim in the drill-channel message — that's the
+    whole point of putting it in the ValueError in the first place."""
+
+    @override_settings(
+        STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
+        STAGING_DRILL_RECEIVER="drill-channel",
+        STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+    )
+    def test_drill_channel_message_includes_route_location(self):
+        # Use an unparseable matcher to trip the simulator — that
+        # branch is reachable from ``resolve_dispatch`` (the
+        # no-inherited-receiver branch is defensive and only fires
+        # when ``_dispatch`` is called directly, so it's covered by
+        # a unit test against ``_dispatch`` itself).
+        raw = (
+            "route:\n"                                  # L1
+            "  receiver: default\n"                     # L2
+            "  routes:\n"                               # L3
+            "    - matchers:\n"                         # L4  ← routes[0]
+            "        - 'this is not a matcher'\n"       # L5
+            "      receiver: drill-channel\n"           # L6
+        )
+        with patch.object(
+            tasks, "_fetch_alertmanager_config_yaml", return_value=raw
+        ), patch.object(tasks, "_post_drill_channel") as post:
+            result = tasks.check_audit_page_canary_routing()
+        self.assertEqual(result, "failed:simulator")
+        post.assert_called_once()
+        message = post.call_args.args[1]
+        self.assertIn("rejected by routing simulator", message)
+        self.assertIn("routes[", message)
+        self.assertIn("@ L", message)
+        # And the bare ``ValueError(...)`` repr wrapper must NOT be
+        # in the message — we switched from ``{exc!r}`` to ``{exc}``
+        # specifically so the location reads cleanly.
+        self.assertNotIn("ValueError(", message)
+
+
 class CheckAuditPageCanaryRoutingTaskTests(SimpleTestCase):
     """End-to-end behaviour of the scheduled task: misconfig fails
     closed, fetch errors fail closed, a bad config posts to the drill

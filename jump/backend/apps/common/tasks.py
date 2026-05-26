@@ -1055,8 +1055,14 @@ def _run_canary_routing_check(
             expected_receiver=expected,
         )
     except ValueError as exc:
+        # ``exc`` already carries the offending route's location (index
+        # + source line, when available) — see _dispatch /
+        # resolve_dispatch in alertmanager_routing. Quote with ``{exc}``
+        # rather than ``{exc!r}`` so the location reads cleanly in the
+        # drill-channel post instead of being buried inside a
+        # ``ValueError(...)`` repr wrapper.
         _fail(
-            f"Alertmanager config rejected by routing simulator: {exc!r}.",
+            f"Alertmanager config rejected by routing simulator: {exc}",
             dispatches=None,
         )
         return "failed:simulator"

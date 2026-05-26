@@ -103,6 +103,10 @@ class _Matcher:
 def _parse_matcher_string(raw: str) -> _Matcher:
     m = _MATCHER_RE.match(raw)
     if not m:
+        # Callers in _dispatch wrap this with the offending route's
+        # location (index + source line) before it escapes — see the
+        # try/except around _route_matches there. The bare message
+        # below is what gets quoted into that wrapped ValueError.
         raise ValueError(f"could not parse matcher string: {raw!r}")
     op = m.group("op")
     if m.group("qvalue") is not None:
@@ -164,6 +168,26 @@ def _route_line(route: Mapping[str, Any]) -> int | None:
     misleading line number.
     """
     return getattr(route, "__line__", None)
+
+
+def _route_location(route: Mapping[str, Any], index: int | None) -> str:
+    """Render an offending route's location for use in ``ValueError`` messages.
+
+    Mirrors the head shape used by :meth:`Dispatch.render_path` so a
+    malformed-config error message reads in the same vocabulary as a
+    matched-route path: ``routes[2] @ L42`` for a child, ``root route
+    @ L2`` for the top-level route, with the ``@ L<n>`` suffix
+    dropped when no source line is recoverable (plain dicts built in
+    Python). The point is the same as the line annotation on
+    successful dispatches — let on-call jump straight to the
+    offending route in the staging Alertmanager config instead of
+    counting routes from the top.
+    """
+    head = "root route" if index is None else f"routes[{index}]"
+    line = _route_line(route)
+    if line is not None:
+        head += f" @ L{line}"
+    return head
 
 
 @dataclasses.dataclass(frozen=True)
@@ -272,9 +296,12 @@ def resolve_dispatch(
     if not own_receiver:
         # Top-level route is required by Alertmanager to set a receiver;
         # a config without one is malformed and we should not silently
-        # paper over it.
+        # paper over it. Include the root mapping's source line (when
+        # available) so on-call can jump straight to it instead of
+        # eyeballing the top of the config to find the missing key.
         raise ValueError(
-            "Alertmanager top-level route has no receiver; config is malformed."
+            f"Alertmanager top-level route at {_route_location(root, None)} "
+            "has no receiver; config is malformed."
         )
     root_step = MatchedRouteStep(
         index=None,
@@ -282,7 +309,9 @@ def resolve_dispatch(
         receiver=own_receiver,
         line=_route_line(root),
     )
-    return _dispatch(root, labels, inherited_receiver=None, prefix=(root_step,))
+    return _dispatch(
+        root, labels, inherited_receiver=None, prefix=(root_step,), route_index=None
+    )
 
 
 def _dispatch(
@@ -290,19 +319,37 @@ def _dispatch(
     labels: Mapping[str, str],
     inherited_receiver: str | None,
     prefix: tuple[MatchedRouteStep, ...],
+    route_index: int | None,
 ) -> list[Dispatch]:
     own_receiver = route.get("receiver") or inherited_receiver
     if own_receiver is None:
         # A non-root route with no receiver and no inherited one is
         # malformed; fail loudly rather than silently papering over it.
+        # Include the offending route's index in its parent's
+        # ``routes`` list and its source line (when available) so
+        # on-call doesn't have to repeat the "count routes from the
+        # top" exercise that the line-number annotation on successful
+        # dispatches was meant to eliminate.
         raise ValueError(
-            "Alertmanager route has no receiver and no inherited receiver; "
-            "config is malformed."
+            f"Alertmanager route at {_route_location(route, route_index)} "
+            "has no receiver and no inherited receiver; config is malformed."
         )
 
     matched: list[Dispatch] = []
     for idx, child in enumerate(route.get("routes") or []):
-        if not _route_matches(child, labels):
+        try:
+            is_match = _route_matches(child, labels)
+        except ValueError as exc:
+            # _parse_matcher_string (and friends) raise bare
+            # ValueErrors with no route context — wrap them here with
+            # the offending child's location so the drill-channel
+            # message points at the exact route that needs editing,
+            # not just "some matcher somewhere is unparseable".
+            raise ValueError(
+                f"Alertmanager route at {_route_location(child, idx)} "
+                f"has an unparseable matcher: {exc}"
+            ) from exc
+        if not is_match:
             continue
         child_receiver = child.get("receiver") or own_receiver
         child_step = MatchedRouteStep(
@@ -317,6 +364,7 @@ def _dispatch(
                 labels,
                 inherited_receiver=own_receiver,
                 prefix=prefix + (child_step,),
+                route_index=idx,
             )
         )
         if not bool(child.get("continue", False)):
