@@ -39,6 +39,8 @@ from celery import shared_task
 from django.conf import settings
 from django.core.management import call_command
 
+from apps.common.metrics import audit_canary_webhook_failures_total
+
 logger = logging.getLogger(__name__)
 
 
@@ -75,6 +77,17 @@ class _CanarySpec:
     resolve_deadline_seconds: int
 
 
+# Public aliases for the warning canary's identifying labels. The test
+# suite (and any future external caller that needs to recognise "the"
+# canary alert without reaching into the private spec) imports these
+# directly, so they double as the public surface area of the warning
+# canary's configuration. Keep them in sync with _WARNING_CANARY below.
+CANARY_ALERT_NAME = "AuditRecordFailuresWarning"
+CANARY_ACTION = "canary.warning"
+CANARY_ENTITY_TYPE = "CanaryEntity"
+CANARY_SEVERITY = "warning"
+
+
 # Warning rule is rate(...[5m]) > 0 for 10m. 24 failures * 30s interval
 # = ~12 min of sustained pressure, which clears the 5m rate window + 10m
 # `for:` with a small safety margin. Mirrors the README "Fire drill"
@@ -83,10 +96,10 @@ class _CanarySpec:
 # Appear deadline: 5m rate window + 10m `for:` + 30s evaluation jitter.
 # Resolve deadline: 5m rate window draining + evaluation jitter.
 _WARNING_CANARY = _CanarySpec(
-    action="canary.warning",
-    entity_type="CanaryEntity",
-    alert_name="AuditRecordFailuresWarning",
-    severity="warning",
+    action=CANARY_ACTION,
+    entity_type=CANARY_ENTITY_TYPE,
+    alert_name=CANARY_ALERT_NAME,
+    severity=CANARY_SEVERITY,
     count=24,
     interval_seconds=30,
     appear_deadline_seconds=15 * 60,
@@ -167,13 +180,21 @@ def _match_canary_alert(
     return None
 
 
-def _post_drill_channel(message: str) -> None:
+def _post_drill_channel(spec: _CanarySpec, message: str) -> None:
     """Best-effort POST to the staging drill channel webhook.
 
     Slack-compatible ``{"text": ...}`` payload — works for Slack, Mattermost,
     and most generic incoming-webhook receivers. A drill channel that is not
     configured is logged loudly so the canary failure still leaves a trail in
     the worker logs.
+
+    If the webhook IS configured but the POST itself fails (DNS error, 5xx,
+    timeout, wrong URL), we additionally bump the
+    ``audit_canary_webhook_failures_total`` Prometheus counter. The
+    alerting stack already scrapes ``/api/v1/metrics``, so this counter
+    is a secondary escalation path that survives even when the primary
+    (webhook) channel is broken — a real canary failure cannot then be
+    silently swallowed by a webhook outage.
     """
     webhook = _drill_webhook_url()
     if not webhook:
@@ -194,7 +215,16 @@ def _post_drill_channel(message: str) -> None:
         with urllib.request.urlopen(req, timeout=10) as resp:
             resp.read()
     except (urllib.error.URLError, TimeoutError) as exc:
-        logger.exception("Failed to post audit canary failure to drill channel: %s", exc)
+        audit_canary_webhook_failures_total.labels(
+            alert_name=spec.alert_name, severity=spec.severity
+        ).inc()
+        logger.exception(
+            "Failed to post audit canary failure to drill channel "
+            "(alert_name=%s, severity=%s); incremented "
+            "audit_canary_webhook_failures_total so the scrape-based "
+            "alerting stack still surfaces this canary failure: %s",
+            spec.alert_name, spec.severity, exc,
+        )
 
 
 def _format_failure(spec: _CanarySpec, assertion: str) -> str:
@@ -216,7 +246,7 @@ def _report_failure(spec: _CanarySpec, assertion: str) -> None:
     logger.error(
         "audit-alert canary assertion failed (%s): %s", spec.alert_name, assertion
     )
-    _post_drill_channel(message)
+    _post_drill_channel(spec, message)
 
 
 def _poll_until(

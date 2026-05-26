@@ -257,6 +257,49 @@ class RunAuditAlertCanaryTests(SimpleTestCase):
         msg = self.webhook_calls[0]["body"]["text"]
         self.assertIn("STAGING_ALERTMANAGER_URL", msg)
 
+    # (f′) Drill webhook configured but POST fails — secondary
+    # escalation must still surface the failure. Without this, a broken
+    # webhook (DNS, 5xx, wrong URL) would reduce a real canary failure
+    # to a log line that nobody is guaranteed to read, defeating the
+    # canary's whole point. The scrape-based alerting stack already
+    # collects audit_canary_webhook_failures_total, so asserting the
+    # counter increments here pins down the second escalation path.
+    def test_drill_webhook_post_failure_increments_prometheus_counter(self) -> None:
+        from apps.common import metrics
+
+        counter = metrics.audit_canary_webhook_failures_total.labels(
+            alert_name=tasks.CANARY_ALERT_NAME,
+            severity=tasks.CANARY_SEVERITY,
+        )
+        before = counter._value.get()
+
+        # Alertmanager poll returns no canary → canary will try to
+        # POST a failure to the webhook. Webhook POST raises a network
+        # error to simulate a broken webhook.
+        self._install_urlopen(
+            [[]],
+            webhook_error=urllib.error.URLError("connection refused"),
+        )
+
+        with self.assertLogs("apps.common.tasks", level="ERROR") as cm:
+            result = run_audit_alert_canary()
+
+        self.assertEqual(result, "failed:not_fired")
+        # The webhook call WAS attempted (so the body landed in
+        # webhook_calls) even though urlopen raised — the secondary
+        # path must engage from the exception handler, not from the
+        # webhook-unset branch.
+        self.assertEqual(len(self.webhook_calls), 1)
+        after = counter._value.get()
+        self.assertEqual(
+            after - before, 1.0,
+            "Webhook POST failure must increment "
+            "audit_canary_webhook_failures_total so the scrape-based "
+            "alerting stack still surfaces the canary failure.",
+        )
+        joined = "\n".join(cm.output)
+        self.assertIn("Failed to post audit canary failure", joined)
+
     # (f) Drill webhook unset — the failure must still leave a trail.
     @override_settings(STAGING_DRILL_WEBHOOK_URL=None)
     def test_drill_webhook_unset_logs_failure_without_crashing(self) -> None:

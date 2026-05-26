@@ -22,3 +22,18 @@ audit_record_failures_total = Counter(
     "Number of audit-trail writes that raised an exception in apps.common.audit.record().",
     labelnames=("action", "entity_type"),
 )
+
+# Secondary escalation path for the staging audit-alert canary. The
+# canary's primary failure channel is a POST to STAGING_DRILL_WEBHOOK_URL,
+# but if that webhook itself is broken (DNS error, 5xx, wrong URL) the
+# failure would otherwise survive only as a log line. Incrementing this
+# counter on every webhook delivery failure means the same Prometheus
+# scrape that already collects audit_record_failures_total will also
+# surface canary webhook outages, so a broken webhook cannot silently
+# swallow a real canary (and therefore a real alert-rule regression).
+audit_canary_webhook_failures_total = Counter(
+    "audit_canary_webhook_failures_total",
+    "Number of times the staging audit-alert canary failed to deliver its "
+    "failure notification to the drill-channel webhook.",
+    labelnames=("alert_name", "severity"),
+)
