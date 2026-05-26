@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -65,6 +66,17 @@ RUNBOOK_PLACEHOLDER_MARKERS: tuple[str, ...] = (
     "FIXME",
     "example.com",
 )
+
+# Allow-list of approved runbook hosts. Every ``runbook`` annotation
+# URL must live on one of these hosts. The audited runbooks live in
+# this repo on GitHub, so ``github.com`` is the canonical host; a
+# typo'd or stale host (``githhub.com``, an old fork, a personal
+# gist host) would otherwise pass the placeholder/https checks and
+# silently page on-call to a dead link. Matched case-insensitively
+# against the URL's host component (port stripped).
+APPROVED_RUNBOOK_HOSTS: frozenset[str] = frozenset({
+    "github.com",
+})
 
 
 def _load_rules_by_alertname(path: Path) -> dict[str, dict]:
@@ -167,7 +179,19 @@ def _check_runbook_url(path: Path, alertname: str, value: object) -> list[str]:
                 f"the rule ships — on-call would otherwise be paged "
                 f"with a dead link."
             )
-            break
+            return errors
+    host = (urlsplit(url).hostname or "").lower()
+    if host not in APPROVED_RUNBOOK_HOSTS:
+        approved = ", ".join(sorted(APPROVED_RUNBOOK_HOSTS))
+        errors.append(
+            f"{path.name}: rule {alertname!r} has 'runbook' URL "
+            f"{url!r} on host {host!r}, which is not on the approved "
+            f"runbook-host allow-list ({approved}). A typo'd or stale "
+            f"host would page on-call to a dead link — point this at "
+            f"an approved host, or extend APPROVED_RUNBOOK_HOSTS in "
+            f"check_alert_rule_labels.py if a new canonical host has "
+            f"been agreed on."
+        )
     return errors
 
 

@@ -143,7 +143,7 @@ class RunbookUrlShapeCheckTests(SimpleTestCase):
 
     def test_https_url_with_real_host_passes(self):
         self.assertEqual(
-            self._run("https://docs.internal.example.org/runbooks/audit.md"),
+            self._run("https://github.com/org/repo/blob/main/runbooks/audit.md"),
             [],
         )
 
@@ -177,24 +177,41 @@ class RunbookUrlShapeCheckTests(SimpleTestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("non-string", errors[0])
 
-    def test_full_check_flags_current_placeholder_urls(self):
-        """Sanity-check that the lint catches what's currently in the file.
+    def test_url_on_approved_host_passes(self):
+        approved = sorted(self.module.APPROVED_RUNBOOK_HOSTS)[0]
+        self.assertEqual(
+            self._run(f"https://{approved}/org/repo/blob/main/runbooks/x.md"),
+            [],
+        )
 
-        The committed ``audit_alerts.yml`` still has ``REPLACE_ME`` in
-        both runbook URLs (sibling task will replace them with real
-        URLs). Until that lands, the lint should be naming each
-        offending rule and URL — that's the whole point of this gate.
+    def test_url_on_unapproved_host_is_rejected(self):
+        errors = self._run("https://runbooks.notourdomain.io/audit.md")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("'TestAlert'", errors[0])
+        self.assertIn("runbooks.notourdomain.io", errors[0])
+        self.assertIn("allow-list", errors[0])
+
+    def test_typo_of_approved_host_is_rejected(self):
+        errors = self._run("https://githhub.com/org/repo/runbooks/audit.md")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("githhub.com", errors[0])
+        self.assertIn("allow-list", errors[0])
+
+    def test_full_check_accepts_current_runbook_urls(self):
+        """The committed ``audit_alerts.yml`` runbook URLs satisfy the lint.
+
+        Every ``runbook`` annotation in the file must be https, must
+        not contain a placeholder marker, and must live on an
+        approved runbook host. If a future edit drops one of those,
+        this end-to-end check fails alongside the targeted unit tests.
         """
         errors = self.module.check(RULE_FILE)
         runbook_errors = [e for e in errors if "runbook" in e.lower()]
         self.assertEqual(
-            len(runbook_errors),
-            2,
+            runbook_errors,
+            [],
             msg=(
-                f"Expected one runbook-URL placeholder error per audited "
-                f"rule (2 rules), got {len(runbook_errors)}: {errors}"
+                f"Expected no runbook-URL errors from current "
+                f"audit_alerts.yml, got: {runbook_errors}"
             ),
         )
-        joined = "\n".join(runbook_errors)
-        for alertname in EXPECTED_RULE_LABELS:
-            self.assertIn(alertname, joined)
