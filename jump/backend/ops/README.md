@@ -195,6 +195,67 @@ CELERY_BEAT_SCHEDULE = {
 }
 ```
 
+### Derived emission cadence
+
+Both canaries' emission intervals (the `--interval` they pass to
+`force_audit_failure`) are **not hand-tuned** — they are derived at
+module-load time from the matching rule in
+`prometheus/audit_alerts.yml` by
+[`apps.common.tasks._derive_interval_seconds`][derive] so that a
+rule retune (e.g. bumping the page threshold from `0.1` to `1.0`)
+automatically flows through to a still-safe canary cadence. On-call
+should be able to predict the new cadence from the rule alone,
+without reading the Python.
+
+The derivation:
+
+- The rule fires when
+  `rate(audit_record_failures_total[rate_window]) > threshold`.
+- Evenly-spaced emissions at interval `I` produce a steady-state
+  rate of `1/I` events per second through `rate()`.
+- To clear the threshold with headroom, we require
+  `1/I > threshold * safety_factor`, i.e.
+  `I < 1 / (threshold * safety_factor)`, then floor to the largest
+  integer interval that still satisfies the inequality.
+- `safety_factor` is **5x** (`_EMISSION_SAFETY_FACTOR`): the rate
+  has to climb fast enough that the `for:` countdown starts
+  promptly even while the rate window is still filling, not only
+  once it is fully saturated.
+- Edge cases: if `threshold == 0` (today's warning rule), any
+  positive emission rate clears it, so the interval falls back to
+  the rate-window cap. The interval is also capped at
+  `rate_window_seconds // 10` so the window always sees at least
+  ~10 samples and the steady-state assumption survives a missed
+  tick.
+
+**Worked example — page rule, today.** With
+`rate(audit_record_failures_total[5m]) > 0.1`:
+
+- `threshold = 0.1`, `rate_window_seconds = 300`, `safety_factor = 5`.
+- Required steady-state rate: `0.1 * 5 = 0.5` events/second.
+- `I < 1 / 0.5 = 2.0` seconds → `floor` → **`I = 2s`**.
+- Sample-count cap: `300 // 10 = 30s`, not binding.
+- The page canary emits every 2s (matches today's `--interval 2`).
+
+To predict the cadence after a retune, plug the new threshold and
+rate window into the same arithmetic. A few illustrative cases:
+
+| Rule change                          | Derived `I` |
+| ------------------------------------ | ----------- |
+| `> 0.1` for `[5m]`  (today's page)   | `2s`        |
+| `> 1.0` for `[5m]`                   | `1s` (floor of `1 / 5 = 0.2`, raised to the 1s minimum) |
+| `> 0.02` for `[5m]`                  | `10s` (floor of `1 / 0.1`) |
+| `> 0.01` for `[5m]`                  | `20s` (floor of `1 / 0.05`) |
+| `> 0` (warning rule today)           | `30s` (rate-window cap, `300 // 10`) |
+
+If the predicted interval changes, expect the canary's `--count`
+to scale with it too — the canary holds emissions for long enough
+to cover `rate_window + for + appear safety`, so the same retune
+that changes `I` will also change how many ticks are needed to
+keep the rate above the threshold through the `for:` window.
+
+[derive]: ../apps/common/tasks.py
+
 ### Warning canary — `run_audit_alert_canary`
 
 Wraps `force_audit_failure` with the warning-variant arguments
