@@ -41,7 +41,16 @@ counter they observe.
 - `grafana/audit_trail_dashboard.json` — importable Grafana dashboard
   with the `rate(audit_record_failures_total[5m])` panel on-call uses
   to confirm "normal = flat zero" at a glance, plus a 1h total and a
-  per-label breakdown table.
+  per-label breakdown table. Every PR that touches a file under
+  `grafana/` is linted in CI by
+  `.github/workflows/grafana-dashboard-lint.yml`, which parses the
+  dashboard JSON and feeds each panel target's `expr` to
+  `promtool check rules` via a synthesized rule file — invalid JSON or
+  unparseable PromQL (typo in a metric name, unbalanced parens,
+  unknown function) fails the PR check instead of waiting for an
+  operator to hit **Dashboards → Import** in Grafana. Reproduce
+  locally by running the workflow's `python3` step against the
+  dashboard and then `promtool check rules /tmp/dashboard_synthetic_rules.yml`.
 
 ## How to apply
 
