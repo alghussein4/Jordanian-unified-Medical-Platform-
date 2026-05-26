@@ -78,6 +78,16 @@ jobs:
       - name: Install PyYAML
         run: pip install "PyYAML==6.0.3"
 
+      - name: Check alert runbook annotations
+        # promtool does not validate that ``runbook`` annotations point
+        # somewhere real. Task #48 fixed two audit alerts whose
+        # ``runbook`` was a placeholder URL that 404'd at 3am; this step
+        # prevents the same class of bug from sneaking back in via any
+        # rule file under jump/backend/ops/prometheus/ — a missing or
+        # placeholder ``runbook`` annotation, or one pointing at an
+        # in-repo runbook file that no longer exists, fails the PR.
+        run: python jump/backend/ops/prometheus/check_alert_runbooks.py
+
       - name: Check audit-alert label contract
         # promtool only validates that the rule file parses. The staging
         # canary in apps/common/tasks.py additionally relies on each
