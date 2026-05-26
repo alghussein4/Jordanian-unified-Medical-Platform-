@@ -51,6 +51,7 @@ from apps.common.metrics import (
     STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
     STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
     STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD=3,
+    CACHES=_LOCMEM_CACHE,
 )
 class ProbeStagingAlertmanagerTests(SimpleTestCase):
     def setUp(self):
@@ -140,6 +141,7 @@ class ProbeStagingAlertmanagerTests(SimpleTestCase):
     STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
     STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
     STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD=3,
+    CACHES=_LOCMEM_CACHE,
 )
 class ProbeFailureMessageTests(SimpleTestCase):
     """The probe's message must be DISTINCT from the canary / routing-
@@ -197,6 +199,7 @@ class ProbeFailureMessageTests(SimpleTestCase):
     STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
     STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
     STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD=3,
+    CACHES=_LOCMEM_CACHE,
 )
 class ProbeWebhookOutageMetricTests(SimpleTestCase):
     """When the drill webhook is itself broken AT THE SAME TIME as

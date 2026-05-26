@@ -19,6 +19,18 @@ from unittest.mock import patch
 import yaml
 from django.test import SimpleTestCase, override_settings
 
+# The routing-check tasks stamp per-action last-success entries into the
+# Django cache via ``_record_routing_check_success``. In prod / staging
+# that backend is Redis; in tests we swap to local-memory so the suite
+# doesn't depend on a live Redis instance — same shape as
+# test_staging_alertmanager_probe.
+_LOCMEM_CACHE = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "audit-page-canary-routing-tests",
+    }
+}
+
 from apps.common import alertmanager_routing, tasks
 from apps.common.alertmanager_routing import (
     PAGE_CANARY_ALERT_LABELS,
@@ -720,6 +732,7 @@ class UnknownReceiverPostsLocationTests(SimpleTestCase):
         STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
         STAGING_DRILL_RECEIVER="drill-channel",
         STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+        CACHES=_LOCMEM_CACHE,
     )
     def test_drill_channel_message_includes_unknown_receiver_name(self):
         raw = (
@@ -757,6 +770,7 @@ class RoutingSimulatorRejectionPostsLocationTests(SimpleTestCase):
         STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
         STAGING_DRILL_RECEIVER="drill-channel",
         STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+        CACHES=_LOCMEM_CACHE,
     )
     def test_drill_channel_message_includes_route_location(self):
         # Use an unparseable matcher to trip the simulator — that
@@ -801,6 +815,7 @@ class CheckAuditPageCanaryRoutingTaskTests(SimpleTestCase):
         STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
         STAGING_DRILL_RECEIVER=None,
         STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+        CACHES=_LOCMEM_CACHE,
     )
     def test_missing_drill_receiver_setting_fails_closed(self):
         with patch.object(tasks, "_post_drill_channel") as post:
@@ -815,6 +830,7 @@ class CheckAuditPageCanaryRoutingTaskTests(SimpleTestCase):
         STAGING_ALERTMANAGER_URL=None,
         STAGING_DRILL_RECEIVER="drill-channel",
         STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+        CACHES=_LOCMEM_CACHE,
     )
     def test_missing_alertmanager_url_fails_closed(self):
         with patch.object(tasks, "_post_drill_channel") as post:
@@ -827,6 +843,7 @@ class CheckAuditPageCanaryRoutingTaskTests(SimpleTestCase):
         STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
         STAGING_DRILL_RECEIVER="drill-channel",
         STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+        CACHES=_LOCMEM_CACHE,
     )
     def test_good_config_returns_ok_and_does_not_post(self):
         raw = self._config_yaml(_config_with_carve_out())
@@ -841,6 +858,7 @@ class CheckAuditPageCanaryRoutingTaskTests(SimpleTestCase):
         STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
         STAGING_DRILL_RECEIVER="drill-channel",
         STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+        CACHES=_LOCMEM_CACHE,
     )
     def test_dropped_carve_out_reports_to_drill_channel(self):
         raw = self._config_yaml(_config_without_carve_out())
@@ -871,6 +889,7 @@ class CheckAuditPageCanaryRoutingTaskTests(SimpleTestCase):
         STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
         STAGING_DRILL_RECEIVER="drill-channel",
         STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+        CACHES=_LOCMEM_CACHE,
     )
     def test_invalid_yaml_fails_closed(self):
         with patch.object(
@@ -1106,6 +1125,7 @@ class CheckAuditWarningCanaryRoutingTaskTests(SimpleTestCase):
         STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
         STAGING_DRILL_RECEIVER=None,
         STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+        CACHES=_LOCMEM_CACHE,
     )
     def test_missing_drill_receiver_setting_fails_closed(self):
         with patch.object(tasks, "_post_drill_channel") as post:
@@ -1119,6 +1139,7 @@ class CheckAuditWarningCanaryRoutingTaskTests(SimpleTestCase):
         STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
         STAGING_DRILL_RECEIVER="drill-channel",
         STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+        CACHES=_LOCMEM_CACHE,
     )
     def test_good_config_returns_ok_and_does_not_post(self):
         raw = self._config_yaml(_config_with_carve_out())
@@ -1133,6 +1154,7 @@ class CheckAuditWarningCanaryRoutingTaskTests(SimpleTestCase):
         STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
         STAGING_DRILL_RECEIVER="drill-channel",
         STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+        CACHES=_LOCMEM_CACHE,
     )
     def test_dropped_carve_out_reports_to_drill_channel(self):
         raw = self._config_yaml(_config_without_carve_out())
@@ -1152,6 +1174,7 @@ class CheckAuditWarningCanaryRoutingTaskTests(SimpleTestCase):
         STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
         STAGING_DRILL_RECEIVER="drill-channel",
         STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+        CACHES=_LOCMEM_CACHE,
     )
     def test_inhibit_rule_targeting_canary_reports_inhibited(self):
         config = dict(_config_with_carve_out())
@@ -1182,6 +1205,7 @@ class PageCanaryInhibitDetectionTaskTests(SimpleTestCase):
         STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
         STAGING_DRILL_RECEIVER="drill-channel",
         STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+        CACHES=_LOCMEM_CACHE,
     )
     def test_inhibit_rule_targeting_page_canary_reports_inhibited(self):
         config = dict(_config_with_carve_out())
