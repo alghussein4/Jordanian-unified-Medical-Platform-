@@ -211,6 +211,21 @@ CELERY_BEAT_SCHEDULE = {
         # poll windows.
         "schedule": crontab(hour=4, minute=17),
     },
+    # Routing regression checks — each runs ~2h before its
+    # corresponding canary so a route refactor that dropped the
+    # action=~"canary\..*" carve-out is surfaced in the drill
+    # channel with lead time to fix it before the canary itself
+    # runs. See "Automated routing regression check" below.
+    "audit-warning-canary-routing-check": {
+        "task": "apps.common.tasks.check_audit_warning_canary_routing",
+        # 01:17 UTC — ~2h before the warning canary's 03:17 run.
+        "schedule": crontab(hour=1, minute=17),
+    },
+    "audit-page-canary-routing-check": {
+        "task": "apps.common.tasks.check_audit_page_canary_routing",
+        # 02:17 UTC — ~2h before the page canary's 04:17 run.
+        "schedule": crontab(hour=2, minute=17),
+    },
 }
 ```
 
@@ -343,29 +358,46 @@ drill channel and **NOT** the real pager:
 Step 1's manual verification is one-shot. To catch a later staging
 Alertmanager route refactor that silently drops the
 `action=~"canary\..*"` carve-out — which would otherwise start paging
-the real on-call rotation at 04:17 UTC the next night —
-`apps.common.tasks.check_audit_page_canary_routing` runs on its own
-Beat schedule at **02:17 UTC** (registered in
-`jump/settings_staging.py` as `audit-page-canary-routing-check`,
-~2h before the page canary). It:
+the real on-call rotation at 04:17 UTC the next night, or send the
+warning canary's appear-phase poll chasing the rule file when the
+real change was in routing — two Beat entries run the routing
+checks on their own schedule (registered in
+`jump/settings_staging.py`):
+
+- `audit-warning-canary-routing-check` →
+  `apps.common.tasks.check_audit_warning_canary_routing` at
+  **01:17 UTC**, ~2h before the warning canary's 03:17 UTC run.
+  Asserts the receiver for the warning canary's label set
+  (`AuditRecordFailuresWarning`, `action="canary.warning"`,
+  `severity="warning"`).
+- `audit-page-canary-routing-check` →
+  `apps.common.tasks.check_audit_page_canary_routing` at
+  **02:17 UTC**, ~2h before the page canary's 04:17 UTC run.
+  Asserts the receiver for the page canary's label set (the one
+  that, if mis-routed, would page the real on-call rotation).
+
+Both checks share the same shape:
 
 - Fetches the staging Alertmanager's currently-loaded config from
   `GET /api/v2/status` (`config.original`) — asserting against what
   staging is *actually running*, not a repo snapshot.
-- Resolves the receiver(s) Alertmanager would dispatch to for the
-  page-canary label set (`alertname=AuditRecordFailuresPage`,
-  `severity=page`, `action=canary.page`, `entity_type=CanaryEntity`,
-  `service=jump-backend`, `component=audit-trail`).
+- Resolves the receiver(s) Alertmanager would dispatch to for that
+  canary's label set (the page check uses
+  `alertname=AuditRecordFailuresPage`, `severity=page`,
+  `action=canary.page`, `entity_type=CanaryEntity`,
+  `service=jump-backend`, `component=audit-trail`; the warning
+  check uses the matching `AuditRecordFailuresWarning` /
+  `severity=warning` / `action=canary.warning` set).
 - Posts to the drill webhook if the resolved receiver is anything
-  other than `STAGING_DRILL_RECEIVER`. A drill-channel post at
-  02:17 UTC gives the on-call lead ~2h to fix routing before the
-  page canary actually fires.
+  other than `STAGING_DRILL_RECEIVER`. The 01:17 / 02:17 UTC slots
+  give the on-call lead ~2h to fix routing before the corresponding
+  canary actually runs.
 
-It is intentionally a **separate** Beat entry from the canary
-itself, so a routing regression is still caught even when the
+They are intentionally **separate** Beat entries from the canaries
+themselves, so a routing regression is still caught even when a
 canary is paused for planned Alertmanager maintenance (see
 "Silencing the canary for planned staging Alertmanager downtime"
-below — pausing the canary does NOT pause this check).
+below — pausing the canary does NOT pause these checks).
 
 Set `STAGING_DRILL_RECEIVER` in the staging environment to the
 Alertmanager `receivers[].name` entry that fronts the drill-channel

@@ -63,6 +63,24 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.common.tasks.check_audit_page_canary_routing",
         "schedule": crontab(hour=2, minute=17),
     },
+    # Warning-canary routing regression check. Same shape as the
+    # page-canary routing check above, but asserts the receiver for
+    # the warning canary's label set (action="canary.warning",
+    # AuditRecordFailuresWarning, severity="warning"). Catches a
+    # route refactor that drops the action=~"canary\..*" carve-out
+    # before the warning canary's next nightly run misreports its
+    # appear-phase poll as "did not appear" and sends ops chasing
+    # the rule file instead of the routing config.
+    #
+    # Scheduled at 01:17 — ~2h before the warning canary's 03:17 UTC
+    # run, leaving the on-call drill lead time to fix routing before
+    # the canary runs. Independent of the canary's own Beat entry on
+    # purpose: a routing regression must be caught even when the
+    # canary is paused for planned Alertmanager maintenance.
+    "audit-warning-canary-routing-check": {
+        "task": "apps.common.tasks.check_audit_warning_canary_routing",
+        "schedule": crontab(hour=1, minute=17),
+    },
     # Staging Alertmanager uptime probe. Runs every 15 minutes, tracks
     # consecutive failures in the Django cache, and posts a distinct
     # "Alertmanager dependency unavailable" message to the drill channel
