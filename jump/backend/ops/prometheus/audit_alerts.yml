@@ -57,7 +57,7 @@ groups:
             staging settings module failed to load, or the watchdog
             task is raising before it can post. See ops/README.md →
             "Routing-check heartbeat watchdog".
-          runbook: https://github.com/BasilH0/jump-jordanian-unified-medical-platform/blob/main/jump/backend/ops/runbooks/audit-trail-failures.md
+          runbook: https://github.com/BasilH0/jump-jordanian-unified-medical-platform/blob/main/jump/backend/ops/runbooks/audit-trail-failures.md#routing-check-heartbeat-watchdog-absent
 
       - alert: AuditRecordFailuresPage
         expr: sum by (action, entity_type) (rate(audit_record_failures_total{service="jump-backend"}[5m])) > 0.1

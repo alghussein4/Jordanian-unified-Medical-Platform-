@@ -491,6 +491,10 @@ The external signal is a Prometheus counter, scraped on the same
 - Routes to the drill channel (same `severity: warning` /
   `component: audit-trail` labels as the canary alerts) — a dead
   watchdog is a drill-grade event, not a real on-call page.
+- On-call response steps (likely causes in priority order, commands
+  to confirm each one) live in
+  [`runbooks/audit-trail-failures.md`](./runbooks/audit-trail-failures.md#routing-check-heartbeat-watchdog-absent),
+  which is the URL the alert's `runbook` annotation points at.
 
 This is a **different** liveness signal from the routing-check
 liveness signal documented above:
