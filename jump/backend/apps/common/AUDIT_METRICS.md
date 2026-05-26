@@ -16,11 +16,57 @@ exception in `record()` increments a process-local counter.
 ## Scrape endpoint
 
 `GET /api/v1/metrics` returns all registered counters in Prometheus
-text exposition format. No authentication — scrape it from inside the
-deployment network (or front it with a network ACL if the API is
-exposed to the public internet). Values are per gunicorn worker, so a
+text exposition format. Values are per gunicorn worker, so a
 Prometheus scrape will land on one worker at a time; alert on `rate()`
 across the fleet rather than absolute values from any single worker.
+
+### Access control
+
+Counter values are operational, not sensitive, but enumerating the
+labels still leaks traffic shape (which actions and entity types the
+system handles, and roughly how often things fail). The endpoint is
+therefore not anonymous-public. Access rules, in order:
+
+1. **Loopback (`127.0.0.1` / `::1`) is always allowed.** Covers
+   same-host Prometheus sidecars and local development with no
+   configuration. `REMOTE_ADDR` is checked directly; `X-Forwarded-For`
+   is deliberately ignored so a public client cannot spoof its way in.
+2. **Bearer token.** Any non-loopback request must send
+   `Authorization: Bearer <token>` where `<token>` matches the
+   `METRICS_SCRAPE_TOKEN` environment variable. The comparison uses
+   `hmac.compare_digest` to avoid timing leaks.
+3. **Anything else gets a `404`** (not `401`) so a public scanner
+   cannot even confirm the endpoint exists.
+
+If `METRICS_SCRAPE_TOKEN` is unset, only loopback requests succeed —
+public deployments must either front the endpoint with a network ACL
+and scrape via loopback, or set the token and configure their scraper
+to send it.
+
+#### Local development
+
+No configuration is required. `runserver` binds to `127.0.0.1`, so
+`curl http://localhost:8000/api/v1/metrics` (or scraping through the
+Vite/edge proxy on the same host) Just Works.
+
+#### Production
+
+Set `METRICS_SCRAPE_TOKEN` to a long random string and configure
+Prometheus with a matching `authorization` block:
+
+```yaml
+scrape_configs:
+  - job_name: jump-backend
+    metrics_path: /api/v1/metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/jump_metrics_token
+    static_configs:
+      - targets: ["jump-backend.internal:8000"]
+```
+
+Rotate the token by setting the env var, rolling the gunicorn workers,
+then updating Prometheus.
 
 Example output:
 

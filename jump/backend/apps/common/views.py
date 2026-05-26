@@ -1,3 +1,6 @@
+import hmac
+
+from django.conf import settings
 from django.http import HttpResponse
 from django.views import View
 from rest_framework import generics
@@ -8,17 +11,58 @@ from .metrics import registry
 from .models import AuditEntry
 from .serializers import AuditEntrySerializer
 
+# Loopback addresses are treated as "inside the deployment network": a
+# request that arrives on 127.0.0.1 / ::1 has either been forwarded by a
+# trusted local reverse proxy or originated from a sidecar scraper on the
+# same host, so it is allowed without a bearer token. Anything else must
+# present METRICS_SCRAPE_TOKEN.
+_LOOPBACK_ADDRS = frozenset({"127.0.0.1", "::1"})
+
+
+def _is_loopback(request) -> bool:
+    # REMOTE_ADDR is the immediate peer. We deliberately do NOT trust
+    # X-Forwarded-For here: a public client could spoof it. Operators who
+    # terminate TLS at a reverse proxy and want the proxy host treated as
+    # "internal" should set METRICS_SCRAPE_TOKEN and have the proxy add
+    # the Authorization header.
+    return (request.META.get("REMOTE_ADDR") or "") in _LOOPBACK_ADDRS
+
+
+def _has_valid_token(request) -> bool:
+    expected = getattr(settings, "METRICS_SCRAPE_TOKEN", None)
+    if not expected:
+        return False
+    header = request.META.get("HTTP_AUTHORIZATION", "")
+    if not header.lower().startswith("bearer "):
+        return False
+    provided = header.split(" ", 1)[1].strip()
+    return hmac.compare_digest(provided, expected)
+
 
 class MetricsView(View):
     """Expose in-process counters in Prometheus text format.
 
-    No auth: scrape from the deployment's internal network only. If the
-    service is ever exposed publicly, gate this behind the proxy / a
-    network ACL — counter values are operational, not sensitive, but
-    enumeration still leaks traffic shape.
+    Access model:
+      * Loopback (127.0.0.1 / ::1) is always allowed — covers same-host
+        scrapers and local dev without configuration.
+      * Any other client must send ``Authorization: Bearer <token>`` where
+        the token matches the ``METRICS_SCRAPE_TOKEN`` setting.
+      * If ``METRICS_SCRAPE_TOKEN`` is unset, non-loopback requests are
+        rejected outright. This forces public deployments to either front
+        the endpoint with a network ACL (and scrape via loopback) or set
+        the token and configure their scraper.
+
+    Counter values are operational, not sensitive, but enumeration leaks
+    traffic shape (which actions and entity types the system handles, and
+    roughly how often things fail), so the endpoint must not be reachable
+    by anonymous public clients.
     """
 
     def get(self, request, *args, **kwargs):
+        if not (_is_loopback(request) or _has_valid_token(request)):
+            # 404 rather than 401 so a public scanner can't even confirm
+            # the endpoint exists.
+            return HttpResponse(status=404)
         body = registry.render_prometheus()
         return HttpResponse(body, content_type="text/plain; version=0.0.4; charset=utf-8")
 

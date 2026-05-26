@@ -132,6 +132,13 @@ MEDIA_ROOT = BASE_DIR / "media"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+# Bearer token required to scrape GET /api/v1/metrics from non-loopback
+# clients. Optional: if unset, only loopback (127.0.0.1 / ::1) requests are
+# allowed, which keeps local dev painless and forces public deployments to
+# either front the endpoint with a network ACL or set this token for their
+# scraper. See apps/common/AUDIT_METRICS.md.
+METRICS_SCRAPE_TOKEN = os.environ.get("METRICS_SCRAPE_TOKEN") or None
+
 # Round 3: cap multipart upload payload at 10MB. Anything larger is rejected
 # before it ever hits a view, protecting both the AI patient-file pipeline
 # and the new drag-and-drop import endpoint.
