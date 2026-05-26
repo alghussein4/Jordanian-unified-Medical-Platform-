@@ -1,4 +1,4 @@
-name: Lint Grafana audit dashboard
+name: Lint Grafana dashboards
 
 on:
   pull_request:
@@ -22,7 +22,7 @@ jobs:
       # does not silently start failing this job on unrelated PRs.
       # Bump deliberately, alongside the staging Prometheus.
       PROMETHEUS_VERSION: "2.55.1"
-      DASHBOARD: "jump/backend/ops/grafana/audit_trail_dashboard.json"
+      DASHBOARD_DIR: "jump/backend/ops/grafana"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -41,21 +41,32 @@ jobs:
           sudo install -m 0755 "/tmp/prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool" /usr/local/bin/promtool
           promtool --version
 
-      - name: Parse dashboard JSON and extract panel expressions
-        id: extract
+      - name: Lint every dashboard JSON and its panel expressions
         run: |
           set -euo pipefail
           python3 - <<'PY'
+          import glob
           import json
           import os
           import pathlib
+          import subprocess
           import sys
 
-          dashboard_path = pathlib.Path(os.environ["DASHBOARD"])
-          try:
-              dashboard = json.loads(dashboard_path.read_text())
-          except json.JSONDecodeError as e:
-              print(f"::error file={dashboard_path}::Invalid JSON: {e}", file=sys.stderr)
+          dashboard_dir = pathlib.Path(os.environ["DASHBOARD_DIR"])
+          # Sort so the lint order is deterministic across runs — makes
+          # failure output diff-friendly when a PR adds a dashboard.
+          dashboard_paths = sorted(dashboard_dir.glob("*.json"))
+
+          if not dashboard_paths:
+              # Fail loudly rather than silently passing — an empty
+              # grafana/ directory is the exact failure mode this lint
+              # is meant to prevent recreating.
+              print(
+                  f"::error::No dashboards found under {dashboard_dir}/*.json. "
+                  "If dashboards were intentionally removed, also remove this "
+                  "workflow; otherwise this lint would silently pass forever.",
+                  file=sys.stderr,
+              )
               sys.exit(1)
 
           # Grafana panels can nest inside row panels (panel.type == "row"
@@ -66,78 +77,118 @@ jobs:
                   yield panel
                   yield from walk_panels(panel.get("panels"))
 
-          expressions = []
-          for panel in walk_panels(dashboard.get("panels")):
-              panel_title = panel.get("title", "<untitled>")
-              panel_id = panel.get("id", "?")
-              for target in panel.get("targets") or []:
-                  expr = target.get("expr")
-                  if not expr or not isinstance(expr, str):
-                      # Non-Prometheus datasources (e.g. annotations from a
-                      # different backend) won't have a PromQL expr. Skip
-                      # rather than fail — this lint is scoped to PromQL.
+          failures = []
+          for dashboard_path in dashboard_paths:
+              print(f"::group::{dashboard_path}")
+              try:
+                  try:
+                      dashboard = json.loads(dashboard_path.read_text())
+                  except json.JSONDecodeError as e:
+                      print(f"::error file={dashboard_path}::Invalid JSON: {e}", file=sys.stderr)
+                      failures.append(str(dashboard_path))
                       continue
-                  ref_id = target.get("refId", "?")
-                  expressions.append(
-                      {
-                          "panel_id": panel_id,
-                          "panel_title": panel_title,
-                          "ref_id": ref_id,
-                          "expr": expr,
-                      }
-                  )
 
-          if not expressions:
+                  expressions = []
+                  for panel in walk_panels(dashboard.get("panels")):
+                      panel_title = panel.get("title", "<untitled>")
+                      panel_id = panel.get("id", "?")
+                      for target in panel.get("targets") or []:
+                          expr = target.get("expr")
+                          if not expr or not isinstance(expr, str):
+                              # Non-Prometheus datasources (e.g. annotations
+                              # from a different backend) won't have a PromQL
+                              # expr. Skip rather than fail — this lint is
+                              # scoped to PromQL.
+                              continue
+                          ref_id = target.get("refId", "?")
+                          expressions.append(
+                              {
+                                  "panel_id": panel_id,
+                                  "panel_title": panel_title,
+                                  "ref_id": ref_id,
+                                  "expr": expr,
+                              }
+                          )
+
+                  if not expressions:
+                      print(
+                          f"::error file={dashboard_path}::No PromQL expressions found. "
+                          "Expected at least one panel target with an `expr` field.",
+                          file=sys.stderr,
+                      )
+                      failures.append(str(dashboard_path))
+                      continue
+
+                  print(f"Found {len(expressions)} PromQL expression(s) in {dashboard_path}:")
+                  for e in expressions:
+                      print(f"  panel #{e['panel_id']} {e['panel_title']!r} [{e['ref_id']}]: {e['expr']}")
+
+                  # Synthesize a Prometheus rule file containing one recording
+                  # rule per panel expression and lint it with
+                  # `promtool check rules`. This piggybacks on promtool's
+                  # PromQL parser without needing a live Prometheus server,
+                  # and gives us the same parse-time guarantees the sibling
+                  # rule-file lint already provides.
+                  rules = []
+                  for i, e in enumerate(expressions):
+                      rules.append(
+                          {
+                              # Recording-rule names must match
+                              # [a-zA-Z_:][a-zA-Z0-9_:]*. Keep it boring and
+                              # deterministic so a failure message is easy to
+                              # map back to the panel.
+                              "record": f"dashboard_lint:panel_{i}",
+                              "expr": e["expr"],
+                              "labels": {
+                                  "panel_id": str(e["panel_id"]),
+                                  "ref_id": str(e["ref_id"]),
+                              },
+                          }
+                      )
+
+                  synthetic = {
+                      "groups": [
+                          {
+                              # Include the dashboard stem in the group name
+                              # so a `promtool check rules` failure message
+                              # attributes the bad expression to the right
+                              # file when more than one dashboard is linted.
+                              "name": f"grafana-dashboard-promql-lint:{dashboard_path.stem}",
+                              "rules": rules,
+                          }
+                      ]
+                  }
+
+                  out_path = pathlib.Path(f"/tmp/dashboard_synthetic_rules__{dashboard_path.stem}.yml")
+                  # YAML is a superset of JSON for this shape, so dumping JSON
+                  # is a valid YAML document and avoids a PyYAML dependency.
+                  out_path.write_text(json.dumps(synthetic, indent=2))
+                  print(f"Wrote synthetic rule file to {out_path}")
+
+                  result = subprocess.run(
+                      ["promtool", "check", "rules", str(out_path)],
+                      capture_output=True,
+                      text=True,
+                  )
+                  sys.stdout.write(result.stdout)
+                  sys.stderr.write(result.stderr)
+                  if result.returncode != 0:
+                      print(
+                          f"::error file={dashboard_path}::promtool check rules failed "
+                          f"(exit {result.returncode}). See log above for the offending expression.",
+                          file=sys.stderr,
+                      )
+                      failures.append(str(dashboard_path))
+              finally:
+                  print("::endgroup::")
+
+          if failures:
               print(
-                  f"No PromQL expressions found in {dashboard_path}. "
-                  "Expected at least one panel target with an `expr` field.",
+                  f"::error::Dashboard lint failed for {len(failures)} file(s): "
+                  + ", ".join(failures),
                   file=sys.stderr,
               )
               sys.exit(1)
 
-          print(f"Found {len(expressions)} PromQL expression(s):")
-          for e in expressions:
-              print(f"  panel #{e['panel_id']} {e['panel_title']!r} [{e['ref_id']}]: {e['expr']}")
-
-          # Synthesize a Prometheus rule file containing one recording rule
-          # per panel expression and lint it with `promtool check rules`.
-          # This piggybacks on promtool's PromQL parser without needing a
-          # live Prometheus server, and gives us the same parse-time
-          # guarantees the sibling rule-file lint already provides.
-          rules = []
-          for i, e in enumerate(expressions):
-              rules.append(
-                  {
-                      # Recording-rule names must match
-                      # [a-zA-Z_:][a-zA-Z0-9_:]*. Keep it boring and
-                      # deterministic so a failure message is easy to map
-                      # back to the panel.
-                      "record": f"dashboard_lint:panel_{i}",
-                      "expr": e["expr"],
-                      "labels": {
-                          "panel_id": str(e["panel_id"]),
-                          "ref_id": str(e["ref_id"]),
-                      },
-                  }
-              )
-
-          synthetic = {
-              "groups": [
-                  {
-                      "name": "grafana-dashboard-promql-lint",
-                      "rules": rules,
-                  }
-              ]
-          }
-
-          out_path = pathlib.Path("/tmp/dashboard_synthetic_rules.yml")
-          # YAML is a superset of JSON for this shape, so dumping JSON is
-          # a valid YAML document and avoids a PyYAML dependency.
-          out_path.write_text(json.dumps(synthetic, indent=2))
-          print(f"Wrote synthetic rule file to {out_path}")
+          print(f"All {len(dashboard_paths)} dashboard(s) passed lint.")
           PY
-
-      - name: promtool check rules (synthetic from dashboard exprs)
-        run: |
-          set -euo pipefail
-          promtool check rules /tmp/dashboard_synthetic_rules.yml

@@ -43,14 +43,19 @@ counter they observe.
   to confirm "normal = flat zero" at a glance, plus a 1h total and a
   per-label breakdown table. Every PR that touches a file under
   `grafana/` is linted in CI by
-  `.github/workflows/grafana-dashboard-lint.yml`, which parses the
-  dashboard JSON and feeds each panel target's `expr` to
-  `promtool check rules` via a synthesized rule file — invalid JSON or
-  unparseable PromQL (typo in a metric name, unbalanced parens,
-  unknown function) fails the PR check instead of waiting for an
-  operator to hit **Dashboards → Import** in Grafana. Reproduce
-  locally by running the workflow's `python3` step against the
-  dashboard and then `promtool check rules /tmp/dashboard_synthetic_rules.yml`.
+  `.github/workflows/grafana-dashboard-lint.yml`, which discovers
+  every dashboard under `grafana/*.json`, parses each one, and feeds
+  each panel target's `expr` to `promtool check rules` via a
+  per-dashboard synthesized rule file — invalid JSON or unparseable
+  PromQL (typo in a metric name, unbalanced parens, unknown function)
+  in any dashboard fails the PR check instead of waiting for an
+  operator to hit **Dashboards → Import** in Grafana. The loop is
+  important: a new dashboard dropped into `grafana/` is picked up
+  automatically, so the lint cannot silently skip a file someone
+  forgot to wire in. Reproduce locally by running the workflow's
+  `python3` step and then
+  `promtool check rules /tmp/dashboard_synthetic_rules__<name>.yml`
+  for the dashboard you are editing.
 
 ## How to apply
 
