@@ -137,16 +137,25 @@ failover, disk full).
 
 ## Wired-up monitoring
 
-The scrape job, alert rules, and dashboard panel that implement the
-guidance above live in `jump/backend/ops/`:
+The scrape job, long-term ship-out, alert rules, and dashboard panel
+that implement the guidance above live in `jump/backend/ops/`:
 
 - `ops/prometheus/scrape.yml` — Prometheus scrape job for
   `/api/v1/metrics`.
+- `ops/prometheus/remote_write.yml` — `remote_write` block that
+  forwards `audit_record_failures_total` from the local Prometheus
+  to a long-term metrics backend (Mimir / Thanos / Grafana Cloud /
+  any Prometheus-compatible `/api/v1/write`). Counter values still
+  reset at the source on gunicorn-master restart, but the long-term
+  store keeps the pre-reset samples so a 30d+ `increase()` /
+  `rate()` query stays correct across deploys and host reboots.
 - `ops/prometheus/audit_alerts.yml` — `AuditRecordFailuresWarning`
   and `AuditRecordFailuresPage` rules, broken down by `action` and
   `entity_type`.
 - `ops/grafana/audit_trail_dashboard.json` — Grafana dashboard with
   the `rate(audit_record_failures_total[5m])` panel on-call uses to
-  confirm "normal = flat zero" at a glance.
+  confirm "normal = flat zero" at a glance. Default time range is
+  30d so the long-term store's history is visible from the moment
+  the dashboard opens.
 
 See `ops/README.md` for how to load each file into the ops cluster.

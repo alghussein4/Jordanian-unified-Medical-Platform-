@@ -13,6 +13,18 @@ counter they observe.
   `GET /api/v1/metrics`. Drop into the Prometheus server's
   `scrape_configs` (or include via `scrape_config_files`). Update the
   `targets` entry to the deployment's internal hostname.
+- `prometheus/remote_write.yml` — `remote_write` block that ships
+  `audit_record_failures_total` from the local Prometheus to a
+  long-term metrics backend (Mimir / Thanos / Grafana Cloud / any
+  Prometheus-compatible `/api/v1/write` endpoint). Local Prometheus
+  retention is ~15 days by default; the audit trail needs months of
+  history, so this is what gives the dashboard a 30d+ window and lets
+  ops correlate audit drops with deploys weeks after the fact. Update
+  `url` to the backend's write endpoint and drop the bearer token at
+  `/etc/prometheus/jump_remote_write_token`. The `write_relabel_configs`
+  intentionally ship only the audit counter — other metrics from the
+  same scrape stay local so the long-term store's cardinality stays
+  bounded.
 - `prometheus/audit_alerts.yml` — `AuditRecordFailuresWarning` and
   `AuditRecordFailuresPage` alert rules, broken down by `action` and
   `entity_type`. Thresholds match the guidance in
@@ -27,12 +39,21 @@ counter they observe.
 
 1. Add `prometheus/scrape.yml` to the Prometheus server config and
    reload (`SIGHUP` or `/-/reload`).
-2. Add `prometheus/audit_alerts.yml` under `rule_files:` and reload.
+2. Merge `prometheus/remote_write.yml` into the same Prometheus
+   config (top-level `remote_write:` block). Drop the bearer token
+   for the long-term backend at the path referenced by
+   `credentials_file` (default `/etc/prometheus/jump_remote_write_token`)
+   with mode `0600`, owned by the Prometheus user. After reload, check
+   `prometheus_remote_storage_samples_total{remote_name="jump-audit-trail-longterm"}`
+   is climbing and `prometheus_remote_storage_samples_failed_total`
+   stays at zero.
+3. Add `prometheus/audit_alerts.yml` under `rule_files:` and reload.
    Verify in the Prometheus UI that both rules are listed under
    `jump-audit-trail` and evaluating without errors.
-3. In Grafana, **Dashboards → Import** and upload
-   `grafana/audit_trail_dashboard.json`. Select the Prometheus
-   datasource that scrapes the backend.
+4. In Grafana, **Dashboards → Import** and upload
+   `grafana/audit_trail_dashboard.json`. Point its `datasource`
+   variable at the **long-term backend** (not the local Prometheus)
+   so the 30d view actually has data once local retention rolls off.
 
 ## Fire drill
 
