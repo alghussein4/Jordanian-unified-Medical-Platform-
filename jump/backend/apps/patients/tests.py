@@ -156,6 +156,28 @@ class ClinicalNoteAPITest(TestCase):
         self.client.post(self.url, {"kind": "critical_alert", "body": "CRITICAL.", "is_critical": True}, format="json")
         self.assertGreater(AuditEntry.objects.count(), before)
 
+    def test_note_body_at_max_length_accepted(self):
+        auth(self.client, self.doctor)
+        body = "a" * 20_000
+        resp = self.client.post(
+            self.url,
+            {"kind": "general", "body": body, "is_critical": False},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+
+    def test_note_body_over_max_length_rejected(self):
+        auth(self.client, self.doctor)
+        body = "a" * 20_001
+        resp = self.client.post(
+            self.url,
+            {"kind": "general", "body": body, "is_critical": False},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("body", resp.data)
+        self.assertEqual(ClinicalNote.objects.filter(patient=self.patient).count(), 0)
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 2. ACTIVITY & APPROVAL HISTORY TRACKING

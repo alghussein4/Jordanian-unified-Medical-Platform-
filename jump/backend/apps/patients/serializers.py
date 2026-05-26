@@ -163,9 +163,13 @@ class RelativeSerializer(serializers.ModelSerializer):
         fields = ("id", "full_name", "relationship", "phone", "national_id", "notes")
 
 
+CLINICAL_NOTE_BODY_MAX_LENGTH = 20_000
+
+
 class ClinicalNoteSerializer(serializers.ModelSerializer):
     author_name = serializers.CharField(source="author.full_name", read_only=True)
     author_role = serializers.CharField(source="author.role", read_only=True)
+    body = serializers.CharField(max_length=CLINICAL_NOTE_BODY_MAX_LENGTH)
 
     class Meta:
         model = ClinicalNote
