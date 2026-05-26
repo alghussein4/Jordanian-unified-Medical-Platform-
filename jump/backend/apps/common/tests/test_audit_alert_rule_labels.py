@@ -16,12 +16,28 @@ the drift before staging does.
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 
 import yaml
 from django.test import SimpleTestCase
 
 from apps.common import tasks
+
+
+def _load_check_module():
+    """Import the CI lint script as a module without adding ops/ to sys.path."""
+    script_path = (
+        Path(tasks.__file__).resolve().parents[2]
+        / "ops" / "prometheus" / "check_alert_rule_labels.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "ops_check_alert_rule_labels", script_path
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 RULE_FILE = (
@@ -106,3 +122,79 @@ class AuditAlertRuleLabelContractTests(SimpleTestCase):
                             f"the canary so they agree."
                         ),
                     )
+
+
+class RunbookUrlShapeCheckTests(SimpleTestCase):
+    """Unit tests for the CI lint that gates runbook URL shape.
+
+    The annotation-presence check covers missing/blank runbook URLs.
+    These tests pin down the additional shape contract: the URL must
+    be https and must not be a placeholder (REPLACE_ME / TODO /
+    example.com), so on-call is never paged with a dead link.
+    """
+
+    def setUp(self) -> None:
+        self.module = _load_check_module()
+
+    def _run(self, runbook_value):
+        return self.module._check_runbook_url(
+            Path("audit_alerts.yml"), "TestAlert", runbook_value
+        )
+
+    def test_https_url_with_real_host_passes(self):
+        self.assertEqual(
+            self._run("https://docs.internal.example.org/runbooks/audit.md"),
+            [],
+        )
+
+    def test_http_url_is_rejected(self):
+        errors = self._run("http://docs.internal/runbooks/audit.md")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("'TestAlert'", errors[0])
+        self.assertIn("not an https://", errors[0])
+        self.assertIn("http://docs.internal/runbooks/audit.md", errors[0])
+
+    def test_replace_me_placeholder_is_rejected(self):
+        url = "https://github.com/REPLACE_ME/runbooks/audit-trail-failures.md"
+        errors = self._run(url)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("'TestAlert'", errors[0])
+        self.assertIn(url, errors[0])
+        self.assertIn("REPLACE_ME", errors[0])
+
+    def test_todo_placeholder_is_rejected(self):
+        errors = self._run("https://runbooks.internal/TODO-audit.md")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("TODO", errors[0])
+
+    def test_example_com_placeholder_is_rejected(self):
+        errors = self._run("https://example.com/runbooks/audit.md")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("example.com", errors[0])
+
+    def test_non_string_value_is_rejected(self):
+        errors = self._run(42)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("non-string", errors[0])
+
+    def test_full_check_flags_current_placeholder_urls(self):
+        """Sanity-check that the lint catches what's currently in the file.
+
+        The committed ``audit_alerts.yml`` still has ``REPLACE_ME`` in
+        both runbook URLs (sibling task will replace them with real
+        URLs). Until that lands, the lint should be naming each
+        offending rule and URL — that's the whole point of this gate.
+        """
+        errors = self.module.check(RULE_FILE)
+        runbook_errors = [e for e in errors if "runbook" in e.lower()]
+        self.assertEqual(
+            len(runbook_errors),
+            2,
+            msg=(
+                f"Expected one runbook-URL placeholder error per audited "
+                f"rule (2 rules), got {len(runbook_errors)}: {errors}"
+            ),
+        )
+        joined = "\n".join(runbook_errors)
+        for alertname in EXPECTED_RULE_LABELS:
+            self.assertIn(alertname, joined)

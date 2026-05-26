@@ -54,6 +54,18 @@ EXPECTED_RULE_LABELS: dict[str, dict[str, str]] = {
 # context or a link — catch it at PR time instead.
 REQUIRED_ANNOTATIONS: tuple[str, ...] = ("summary", "description", "runbook")
 
+# Substrings that mark a ``runbook`` annotation as an unfilled
+# placeholder. The annotation-presence check only catches a missing or
+# blank value, so a literal ``REPLACE_ME`` / ``TODO`` URL still passes
+# it — but on-call would be paged with a dead link. Matched
+# case-insensitively against the trimmed URL.
+RUNBOOK_PLACEHOLDER_MARKERS: tuple[str, ...] = (
+    "REPLACE_ME",
+    "TODO",
+    "FIXME",
+    "example.com",
+)
+
 
 def _load_rules_by_alertname(path: Path) -> dict[str, dict]:
     doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -114,6 +126,48 @@ def check(path: Path = RULE_FILE) -> list[str]:
                     f"runbook URL / summary / description on-call reads "
                     f"when paged)."
                 )
+                continue
+            if key == "runbook":
+                errors.extend(_check_runbook_url(path, alertname, value))
+    return errors
+
+
+def _check_runbook_url(path: Path, alertname: str, value: object) -> list[str]:
+    """Validate the shape of a ``runbook`` annotation URL.
+
+    The annotation-presence check already covers missing/blank values;
+    this catches the next failure mode: a URL that is present but
+    points nowhere on-call can actually reach (placeholder host left
+    in from a template, an http:// link, or a non-URL string).
+    """
+    errors: list[str] = []
+    if not isinstance(value, str):
+        errors.append(
+            f"{path.name}: rule {alertname!r} has a non-string "
+            f"'runbook' annotation ({value!r}). Set it to an https:// "
+            f"URL pointing at the remediation doc."
+        )
+        return errors
+    url = value.strip()
+    if not url.lower().startswith("https://"):
+        errors.append(
+            f"{path.name}: rule {alertname!r} has 'runbook' URL "
+            f"{url!r}, which is not an https:// URL. On-call follows "
+            f"this link from a page; require https so the link "
+            f"resolves outside the office network."
+        )
+        return errors
+    lowered = url.lower()
+    for marker in RUNBOOK_PLACEHOLDER_MARKERS:
+        if marker.lower() in lowered:
+            errors.append(
+                f"{path.name}: rule {alertname!r} has placeholder "
+                f"'runbook' URL {url!r} (contains {marker!r}). "
+                f"Replace it with the real remediation URL before "
+                f"the rule ships — on-call would otherwise be paged "
+                f"with a dead link."
+            )
+            break
     return errors
 
 
