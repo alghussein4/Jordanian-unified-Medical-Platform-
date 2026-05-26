@@ -46,6 +46,23 @@ CELERY_BEAT_SCHEDULE = {
         # off-hours / off the top of the hour.
         "schedule": crontab(hour=4, minute=17),
     },
+    # Page-canary routing regression check. Resolves the staging
+    # Alertmanager's actual routing for the page-canary label set and
+    # fails loudly to the drill channel if the dispatched receiver is
+    # anything other than STAGING_DRILL_RECEIVER — i.e. if a later
+    # route refactor has dropped or reordered the
+    # action=~"canary\..*" carve-out and the next page-canary run
+    # would wake the real on-call rotation.
+    #
+    # Scheduled at 02:17 — ~2h before the page canary's 04:17 UTC run,
+    # leaving the on-call drill lead time to fix routing before the
+    # canary actually pages. Independent of the canary's own Beat
+    # entry on purpose: a routing regression must be caught even when
+    # the canary is paused for planned Alertmanager maintenance.
+    "audit-page-canary-routing-check": {
+        "task": "apps.common.tasks.check_audit_page_canary_routing",
+        "schedule": crontab(hour=2, minute=17),
+    },
 }
 
 # Base URL of the staging Alertmanager the canary polls (e.g.
@@ -57,3 +74,11 @@ STAGING_ALERTMANAGER_URL = os.environ.get("STAGING_ALERTMANAGER_URL") or None
 # generic). Canary assertion failures post here. This is the drill channel,
 # NOT the real on-call pager.
 STAGING_DRILL_WEBHOOK_URL = os.environ.get("STAGING_DRILL_WEBHOOK_URL") or None
+
+# Name of the Alertmanager receiver the page canary MUST route to (the
+# drill-channel webhook receiver, NOT the real on-call pager receiver).
+# Used by ``apps.common.tasks.check_audit_page_canary_routing`` to assert
+# that staging Alertmanager has not silently dropped the
+# action=~"canary\..*" carve-out. Must match the ``receivers[].name``
+# entry in the staging Alertmanager config that fronts the drill channel.
+STAGING_DRILL_RECEIVER = os.environ.get("STAGING_DRILL_RECEIVER") or None

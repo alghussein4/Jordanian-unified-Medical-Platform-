@@ -236,6 +236,41 @@ drill channel and **NOT** the real pager:
    `page-canary routing verified` entry, then enable the Beat
    entry. Re-verify after any staging Alertmanager route change.
 
+#### Automated routing regression check
+
+Step 1's manual verification is one-shot. To catch a later staging
+Alertmanager route refactor that silently drops the
+`action=~"canary\..*"` carve-out — which would otherwise start paging
+the real on-call rotation at 04:17 UTC the next night —
+`apps.common.tasks.check_audit_page_canary_routing` runs on its own
+Beat schedule at **02:17 UTC** (registered in
+`jump/settings_staging.py` as `audit-page-canary-routing-check`,
+~2h before the page canary). It:
+
+- Fetches the staging Alertmanager's currently-loaded config from
+  `GET /api/v2/status` (`config.original`) — asserting against what
+  staging is *actually running*, not a repo snapshot.
+- Resolves the receiver(s) Alertmanager would dispatch to for the
+  page-canary label set (`alertname=AuditRecordFailuresPage`,
+  `severity=page`, `action=canary.page`, `entity_type=CanaryEntity`,
+  `service=jump-backend`, `component=audit-trail`).
+- Posts to the drill webhook if the resolved receiver is anything
+  other than `STAGING_DRILL_RECEIVER`. A drill-channel post at
+  02:17 UTC gives the on-call lead ~2h to fix routing before the
+  page canary actually fires.
+
+It is intentionally a **separate** Beat entry from the canary
+itself, so a routing regression is still caught even when the
+canary is paused for planned Alertmanager maintenance (see
+"Silencing the canary for planned staging Alertmanager downtime"
+below — pausing the canary does NOT pause this check).
+
+Set `STAGING_DRILL_RECEIVER` in the staging environment to the
+Alertmanager `receivers[].name` entry that fronts the drill-channel
+webhook (the same receiver the manual `test matching tree` step
+above confirms). Without it the check fails closed and posts to the
+drill channel.
+
 ### Failure handling (both canaries)
 
 If any assertion fails the task posts to the on-call drill channel

@@ -1,0 +1,249 @@
+"""Alertmanager route-tree simulator.
+
+A small, dependency-free reimplementation of Alertmanager's routing
+semantics, used to assert at runtime that the staging Alertmanager
+would dispatch the page-severity audit canary
+(``action="canary.page"``) to the drill-channel receiver — never to
+the real on-call pager.
+
+Why this exists separately from the canary task itself
+======================================================
+
+The canary task (``run_audit_alert_page_canary``) deliberately fires a
+``severity="page"`` alert nightly in staging at 04:17 UTC. Routing for
+that alert to the drill channel is verified once, by hand, when the
+Beat entry is first enabled (see ``ops/README.md`` → "Staging canary"
+→ "Routing verification"). Any LATER staging Alertmanager route
+refactor that accidentally drops the ``action=~"canary\\..*"``
+carve-out would silently start paging the real on-call rotation every
+night with no warning until someone got woken up. This module powers
+the regression check that catches that drift.
+
+What it implements
+==================
+
+Enough of Alertmanager's route-matching semantics to resolve a label
+set against a parsed config dict:
+
+- ``match`` (legacy equality dict)
+- ``match_re`` (legacy regex dict)
+- ``matchers`` (modern matcher strings: ``=``, ``!=``, ``=~``, ``!~``)
+- nested ``routes`` (depth-first, in declaration order)
+- ``continue`` (default ``False``)
+- inherited ``receiver`` from the parent when a child does not set one
+
+What it does NOT implement
+==========================
+
+Anything that does not affect *which receiver* a single alert lands
+in: grouping (``group_by``/``group_wait``/etc.), inhibition rules,
+mutes/time intervals, silences. The canary check only cares about the
+receiver, so faithfully simulating dispatch is enough and avoids
+shipping a half-baked clone of every Alertmanager feature.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+from typing import Any, Iterable, Mapping
+
+
+# Matcher string grammar (Alertmanager "matchers" list):
+#   <name> <op> <value>
+# where <op> is one of  =  !=  =~  !~
+# and <value> is either a bare token (no whitespace, no comma, no
+# quotes) or a double-quoted string with backslash escapes.
+#
+# We deliberately accept the common shapes the staging config is
+# expected to use rather than every corner of the upstream grammar:
+# unquoted names, optional whitespace around the operator, and
+# either bare or double-quoted values.
+_MATCHER_RE = re.compile(
+    r"""
+    ^\s*
+    (?P<name>[a-zA-Z_][a-zA-Z0-9_]*)
+    \s*
+    (?P<op>=~|!~|!=|=)
+    \s*
+    (?:
+        "(?P<qvalue>(?:[^"\\]|\\.)*)"
+      | (?P<bvalue>[^\s,"]+)
+    )
+    \s*$
+    """,
+    re.VERBOSE,
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class _Matcher:
+    name: str
+    op: str  # one of "=", "!=", "=~", "!~"
+    value: str
+    # Pre-compiled for the regex operators. ``None`` for equality ops.
+    pattern: re.Pattern[str] | None = None
+
+    def matches(self, labels: Mapping[str, str]) -> bool:
+        actual = labels.get(self.name, "")
+        if self.op == "=":
+            return actual == self.value
+        if self.op == "!=":
+            return actual != self.value
+        # Alertmanager regex matchers are fully anchored
+        # (i.e. ``^pattern$``), matching the whole label value.
+        assert self.pattern is not None  # for type-checkers
+        if self.op == "=~":
+            return self.pattern.fullmatch(actual) is not None
+        if self.op == "!~":
+            return self.pattern.fullmatch(actual) is None
+        raise ValueError(f"unknown matcher operator: {self.op!r}")
+
+
+def _parse_matcher_string(raw: str) -> _Matcher:
+    m = _MATCHER_RE.match(raw)
+    if not m:
+        raise ValueError(f"could not parse matcher string: {raw!r}")
+    op = m.group("op")
+    if m.group("qvalue") is not None:
+        # Undo backslash escapes inside double-quoted values.
+        value = re.sub(r"\\(.)", r"\1", m.group("qvalue"))
+    else:
+        value = m.group("bvalue")
+    pattern = re.compile(value) if op in ("=~", "!~") else None
+    return _Matcher(name=m.group("name"), op=op, value=value, pattern=pattern)
+
+
+def _matchers_for_route(route: Mapping[str, Any]) -> list[_Matcher]:
+    """Collect every matcher form a single route can carry."""
+    out: list[_Matcher] = []
+    for name, value in (route.get("match") or {}).items():
+        out.append(_Matcher(name=str(name), op="=", value=str(value)))
+    for name, value in (route.get("match_re") or {}).items():
+        pat = re.compile(str(value))
+        out.append(_Matcher(name=str(name), op="=~", value=str(value), pattern=pat))
+    for raw in route.get("matchers") or []:
+        out.append(_parse_matcher_string(str(raw)))
+    return out
+
+
+def _route_matches(route: Mapping[str, Any], labels: Mapping[str, str]) -> bool:
+    return all(m.matches(labels) for m in _matchers_for_route(route))
+
+
+def resolve_receivers(
+    config: Mapping[str, Any], labels: Mapping[str, str]
+) -> list[str]:
+    """Return the receivers Alertmanager would dispatch ``labels`` to.
+
+    ``config`` is a parsed Alertmanager config (top-level keys
+    ``route``, ``receivers``, etc., as produced by
+    ``yaml.safe_load`` of ``alertmanager.yml`` or of the
+    ``config.original`` string returned by ``/api/v2/status``).
+
+    The list is returned in dispatch order. The first entry is the
+    receiver the alert primarily lands in; additional entries appear
+    when a matched route has ``continue: true`` and a later sibling
+    also matches. The canary check treats *every* returned receiver
+    as a dispatch target — a ``continue: true`` route that hands the
+    canary off to the drill channel does NOT help if a later sibling
+    still forwards it to the real pager.
+    """
+    root = config.get("route")
+    if not root:
+        raise ValueError(
+            "Alertmanager config has no top-level 'route' block; cannot resolve receivers."
+        )
+    return _dispatch(root, labels, inherited_receiver=None)
+
+
+def _dispatch(
+    route: Mapping[str, Any],
+    labels: Mapping[str, str],
+    inherited_receiver: str | None,
+) -> list[str]:
+    own_receiver = route.get("receiver") or inherited_receiver
+    if own_receiver is None:
+        # Top-level route is required by Alertmanager to set a receiver;
+        # a config without one is malformed and we should not silently
+        # paper over it.
+        raise ValueError(
+            "Alertmanager route has no receiver and no inherited receiver; "
+            "config is malformed."
+        )
+
+    matched: list[str] = []
+    for child in route.get("routes") or []:
+        if not _route_matches(child, labels):
+            continue
+        matched.extend(_dispatch(child, labels, inherited_receiver=own_receiver))
+        if not bool(child.get("continue", False)):
+            return matched
+
+    if matched:
+        return matched
+    # No child matched — this route itself is the dispatch target.
+    return [own_receiver]
+
+
+# ── Canary-specific helpers ──────────────────────────────────────────────
+
+# The label set the page canary emits. Mirrors ``_PAGE_CANARY`` in
+# ``apps/common/tasks.py`` and the ``AuditRecordFailuresPage`` rule in
+# ``ops/prometheus/audit_alerts.yml``. Kept here (rather than imported)
+# so the routing check stays independent of the canary task module — a
+# bug in tasks.py must not be able to silently weaken the routing
+# assertion.
+PAGE_CANARY_ALERT_LABELS: dict[str, str] = {
+    "alertname": "AuditRecordFailuresPage",
+    "severity": "page",
+    "action": "canary.page",
+    "entity_type": "CanaryEntity",
+    "service": "jump-backend",
+    "component": "audit-trail",
+}
+
+
+def check_page_canary_routing(
+    config: Mapping[str, Any], expected_receiver: str
+) -> tuple[bool, list[str], str]:
+    """Resolve the page canary's routing against ``config``.
+
+    Returns ``(ok, receivers, detail)``:
+
+    - ``ok`` is True iff every dispatched receiver equals
+      ``expected_receiver``. A single stray pager-receiver forwarded
+      via ``continue: true`` is a failure even if the drill receiver
+      is also in the list — Alertmanager would still page on-call.
+    - ``receivers`` is the dispatch-order list from ``resolve_receivers``.
+    - ``detail`` is a human-readable explanation of what went wrong
+      (empty string when ``ok`` is True), suitable for posting to the
+      drill channel.
+    """
+    receivers = resolve_receivers(config, PAGE_CANARY_ALERT_LABELS)
+    bad = [r for r in receivers if r != expected_receiver]
+    if not bad and receivers:
+        return True, receivers, ""
+    if not receivers:
+        return (
+            False,
+            receivers,
+            "Alertmanager routing resolved to no receivers for the page "
+            "canary labels — config is malformed.",
+        )
+    return (
+        False,
+        receivers,
+        f"Alertmanager would dispatch the page canary to "
+        f"{receivers!r} but expected only {expected_receiver!r}. "
+        f"The action=~\"canary\\..*\" carve-out has likely been dropped "
+        f"or reordered; the canary will page the real on-call rotation "
+        f"at 04:17 UTC if this is not fixed.",
+    )
+
+
+__all__ = [
+    "PAGE_CANARY_ALERT_LABELS",
+    "check_page_canary_routing",
+    "resolve_receivers",
+]

@@ -43,6 +43,10 @@ from celery import shared_task
 from django.conf import settings
 from django.core.management import call_command
 
+from apps.common.alertmanager_routing import (
+    PAGE_CANARY_ALERT_LABELS,
+    check_page_canary_routing,
+)
 from apps.common.metrics import audit_canary_webhook_failures_total
 
 logger = logging.getLogger(__name__)
@@ -602,3 +606,159 @@ def run_audit_alert_page_canary() -> str:
     entry is enabled (see ``ops/README.md`` → "Staging canary").
     """
     return _run_canary(_PAGE_CANARY)
+
+
+# ── Page-canary routing regression check ──────────────────────────────────
+# The canary task above (run_audit_alert_page_canary) deliberately fires
+# a severity="page" alert at 04:17 UTC. Routing for that alert to the
+# drill channel is verified once, by hand, when the Beat entry is first
+# enabled. The task below catches the FOLLOWING failure mode:
+#
+#   * Staging Alertmanager routing was correct on day 1.
+#   * A later route refactor drops or reorders the action=~"canary\..*"
+#     carve-out.
+#   * The next nightly run pages the real on-call rotation at 04:17 UTC.
+#
+# It runs separately from the canary itself — clearly distinct from
+# run_audit_alert_page_canary — so a regression is still caught even if
+# the canary's Beat entry has been paused for maintenance (see README →
+# "Silencing the canary for planned staging Alertmanager downtime").
+# Scheduled well before 04:17 UTC so a failure surfaces in the drill
+# channel before the canary would actually page.
+
+
+def _fetch_alertmanager_config_yaml() -> str:
+    """Fetch the staging Alertmanager's currently-loaded config.
+
+    Alertmanager exposes the loaded config as a YAML string at
+    ``/api/v2/status`` under ``config.original``. Pulling it at check
+    time (rather than reading a checked-in file) guarantees we are
+    asserting against what staging is *actually running* — not against
+    a repo snapshot that may be ahead of or behind the deployed
+    config.
+    """
+    base = _alertmanager_base_url()
+    if not base:
+        raise RuntimeError(
+            "STAGING_ALERTMANAGER_URL is not configured; the page-canary "
+            "routing check cannot reach Alertmanager."
+        )
+    url = base.rstrip("/") + "/api/v2/status"
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    config_block = payload.get("config") or {}
+    original = config_block.get("original")
+    if not isinstance(original, str) or not original.strip():
+        raise RuntimeError(
+            "Alertmanager /api/v2/status did not include config.original; "
+            "cannot resolve routing without the loaded config."
+        )
+    return original
+
+
+def _expected_drill_receiver() -> str | None:
+    return getattr(settings, "STAGING_DRILL_RECEIVER", None)
+
+
+def _post_routing_failure(detail: str, receivers: list[str] | None) -> None:
+    base = (_alertmanager_base_url() or "").rstrip("/")
+    link = f"{base}/#/status" if base else "(STAGING_ALERTMANAGER_URL unset)"
+    rendered_receivers = receivers if receivers is not None else "(unresolved)"
+    message = (
+        f":rotating_light: Page-canary ROUTING regression in staging "
+        f"Alertmanager.\n"
+        f"Alert labels checked: {PAGE_CANARY_ALERT_LABELS!r}\n"
+        f"Resolved receivers: {rendered_receivers!r}\n"
+        f"Detail: {detail}\n"
+        f"Staging Alertmanager: {link}\n"
+        f"Fix routing BEFORE 04:17 UTC or the nightly page canary will "
+        f"wake the real on-call rotation. See ops/README.md → "
+        f"'Staging canary' → 'Routing verification'."
+    )
+    logger.error("page-canary routing check failed: %s", detail)
+    # Reuse the page-canary spec so a webhook outage during the
+    # routing check bumps audit_canary_webhook_failures_total with the
+    # same (alert_name, severity) labels as a real page-canary failure
+    # — the scrape-based escalation path stays consistent across both
+    # surfaces of "the page canary cannot reach the drill channel".
+    _post_drill_channel(_PAGE_CANARY, message)
+
+
+@shared_task(name="apps.common.tasks.check_audit_page_canary_routing")
+def check_audit_page_canary_routing() -> str:
+    """Resolve staging Alertmanager routing for the page-canary labels.
+
+    Fails loudly to the drill channel if the dispatched receiver is
+    anything other than the configured ``STAGING_DRILL_RECEIVER`` —
+    i.e. if a route refactor has dropped or reordered the
+    ``action=~"canary\\..*"`` carve-out and the next nightly page
+    canary would land on the real on-call pager.
+
+    Designed to run on its own Beat schedule a few hours before the
+    page canary's 04:17 UTC run, so the regression surfaces in the
+    drill channel BEFORE anyone gets woken up. Also runnable ad-hoc
+    via ``celery -A jump call
+    apps.common.tasks.check_audit_page_canary_routing``.
+    """
+    expected = _expected_drill_receiver()
+    if not expected:
+        _post_routing_failure(
+            "STAGING_DRILL_RECEIVER is not configured; the routing check "
+            "cannot assert which receiver the page canary should land in. "
+            "Set it in the staging settings module to the Alertmanager "
+            "receiver name of the drill-channel webhook.",
+            receivers=None,
+        )
+        return "failed:misconfigured"
+
+    try:
+        raw_yaml = _fetch_alertmanager_config_yaml()
+    except (urllib.error.URLError, TimeoutError, RuntimeError) as exc:
+        _post_routing_failure(
+            f"Could not fetch Alertmanager config from /api/v2/status: {exc!r}. "
+            f"Routing cannot be verified; treat as a regression until proven "
+            f"otherwise.",
+            receivers=None,
+        )
+        return "failed:fetch"
+
+    # Local import so the rest of the module (and its tests) stay
+    # importable even if PyYAML is unavailable in some environment.
+    import yaml  # type: ignore[import-untyped]
+
+    try:
+        config = yaml.safe_load(raw_yaml)
+    except yaml.YAMLError as exc:
+        _post_routing_failure(
+            f"Alertmanager config.original is not valid YAML: {exc!r}.",
+            receivers=None,
+        )
+        return "failed:parse"
+
+    if not isinstance(config, dict):
+        _post_routing_failure(
+            f"Alertmanager config.original parsed to a "
+            f"{type(config).__name__}, not a mapping; cannot resolve routing.",
+            receivers=None,
+        )
+        return "failed:parse"
+
+    try:
+        ok, receivers, detail = check_page_canary_routing(config, expected)
+    except ValueError as exc:
+        _post_routing_failure(
+            f"Alertmanager config rejected by routing simulator: {exc!r}.",
+            receivers=None,
+        )
+        return "failed:simulator"
+
+    if not ok:
+        _post_routing_failure(detail, receivers)
+        return "failed:wrong_receiver"
+
+    logger.info(
+        "page-canary routing check passed: receivers=%r expected=%r",
+        receivers, expected,
+    )
+    return "ok"
