@@ -22,8 +22,12 @@ from django.test import SimpleTestCase, override_settings
 from apps.common import alertmanager_routing, tasks
 from apps.common.alertmanager_routing import (
     PAGE_CANARY_ALERT_LABELS,
+    WARNING_CANARY_ALERT_LABELS,
     Dispatch,
+    check_canary_routing,
     check_page_canary_routing,
+    check_warning_canary_routing,
+    find_inhibiting_rules,
     resolve_dispatch,
     resolve_receivers,
 )
@@ -262,7 +266,12 @@ class CheckPageCanaryRoutingHelperTests(SimpleTestCase):
         )
         self.assertFalse(ok)
         self.assertEqual([d.receiver for d in dispatches], ["oncall-pager"])
-        self.assertIn("04:17", detail)
+        # Detail must name the canary action label and the carve-out
+        # the on-call reader needs to grep for — generic to both
+        # canaries, since the 04:17 deadline is owned by the task-
+        # level message, not by the routing helper.
+        self.assertIn("canary.page", detail)
+        self.assertIn("carve-out", detail)
         # The detail must surface the matched-route path so on-call
         # can jump straight to the offending route in the staging
         # Alertmanager config without re-bisecting it by hand.
@@ -652,3 +661,288 @@ class PageCanaryLabelsParityTests(SimpleTestCase):
         self.assertEqual(
             PAGE_CANARY_ALERT_LABELS["component"], rule_labels["component"]
         )
+
+
+class WarningCanaryLabelsParityTests(SimpleTestCase):
+    """Mirror of the page-canary parity check for the warning canary.
+
+    Same regression class: if _WARNING_CANARY drifts away from
+    WARNING_CANARY_ALERT_LABELS, the routing assertion would happily
+    green-light a config that misroutes the real warning-canary run.
+    """
+
+    def test_action_entity_severity_match_warning_canary_spec(self):
+        spec = tasks._WARNING_CANARY
+        self.assertEqual(WARNING_CANARY_ALERT_LABELS["action"], spec.action)
+        self.assertEqual(
+            WARNING_CANARY_ALERT_LABELS["entity_type"], spec.entity_type
+        )
+        self.assertEqual(WARNING_CANARY_ALERT_LABELS["severity"], spec.severity)
+        self.assertEqual(WARNING_CANARY_ALERT_LABELS["alertname"], spec.alert_name)
+
+    def test_labels_match_audit_alerts_rule_file(self):
+        rule_file = (
+            Path(alertmanager_routing.__file__).resolve().parents[2]
+            / "ops" / "prometheus" / "audit_alerts.yml"
+        )
+        rules_doc = yaml.safe_load(rule_file.read_text())
+        warning_rule = next(
+            r for g in rules_doc["groups"] for r in g["rules"]
+            if r["alert"] == "AuditRecordFailuresWarning"
+        )
+        rule_labels = warning_rule["labels"]
+        self.assertEqual(
+            WARNING_CANARY_ALERT_LABELS["severity"], rule_labels["severity"]
+        )
+        self.assertEqual(
+            WARNING_CANARY_ALERT_LABELS["service"], rule_labels["service"]
+        )
+        self.assertEqual(
+            WARNING_CANARY_ALERT_LABELS["component"], rule_labels["component"]
+        )
+
+
+class InhibitRuleDetectionTests(SimpleTestCase):
+    """An inhibit rule whose target matches a canary's labels would
+    silence the canary the moment any source alert fires. The appear-
+    phase poll would then see no active alert and report "did not
+    appear" — pointing ops at the rule or pipeline rather than at the
+    routing config. The simulator must catch that drift for both
+    canaries."""
+
+    @staticmethod
+    def _config_with_inhibit(target_matchers):
+        return {
+            "route": {
+                "receiver": "default",
+                "routes": [
+                    {
+                        "matchers": ['action=~"canary\\..*"'],
+                        "receiver": "drill-channel",
+                    },
+                ],
+            },
+            "inhibit_rules": [
+                {
+                    "source_matchers": ['alertname="Maintenance"'],
+                    "target_matchers": target_matchers,
+                }
+            ],
+        }
+
+    def test_inhibit_targeting_page_canary_is_detected(self):
+        config = self._config_with_inhibit(['severity="page"'])
+        rules = find_inhibiting_rules(config, PAGE_CANARY_ALERT_LABELS)
+        self.assertEqual(len(rules), 1)
+        ok, receivers, detail = check_canary_routing(
+            config,
+            labels=PAGE_CANARY_ALERT_LABELS,
+            action_label="canary.page",
+            expected_receiver="drill-channel",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(receivers, [])
+        self.assertIn("inhibit_rules", detail)
+        self.assertIn("canary.page", detail)
+
+    def test_inhibit_targeting_warning_canary_is_detected(self):
+        config = self._config_with_inhibit(
+            ['service="jump-backend"', 'severity="warning"']
+        )
+        ok, _, detail = check_warning_canary_routing(config, "drill-channel")
+        self.assertFalse(ok)
+        self.assertIn("inhibit_rules", detail)
+        self.assertIn("canary.warning", detail)
+
+    def test_inhibit_not_targeting_canary_is_ignored(self):
+        # Targets only a completely unrelated alert — must not flag.
+        config = self._config_with_inhibit(['alertname="UnrelatedThing"'])
+        self.assertEqual(
+            find_inhibiting_rules(config, PAGE_CANARY_ALERT_LABELS), []
+        )
+        self.assertEqual(
+            find_inhibiting_rules(config, WARNING_CANARY_ALERT_LABELS), []
+        )
+
+    def test_empty_target_matchers_do_not_match_everything(self):
+        # An inhibit rule with no target restrictions is malformed
+        # config, not a global silence; flagging every canary as
+        # inhibited would drown the real signal. The simulator must
+        # treat this as "does not match".
+        config = {
+            "route": {"receiver": "default"},
+            "inhibit_rules": [{"source_matchers": ['alertname="X"']}],
+        }
+        self.assertEqual(
+            find_inhibiting_rules(config, PAGE_CANARY_ALERT_LABELS), []
+        )
+
+    def test_legacy_target_match_form_is_supported(self):
+        # Older Alertmanager configs use ``target_match`` (legacy
+        # equality dict) instead of ``target_matchers``. The simulator
+        # must understand both or a legacy-style silence would slip by.
+        config = {
+            "route": {"receiver": "default"},
+            "inhibit_rules": [
+                {
+                    "source_match": {"alertname": "X"},
+                    "target_match": {
+                        "action": "canary.page",
+                        "service": "jump-backend",
+                    },
+                }
+            ],
+        }
+        self.assertEqual(
+            len(find_inhibiting_rules(config, PAGE_CANARY_ALERT_LABELS)), 1
+        )
+
+
+class WarningCanaryRoutingResolutionTests(SimpleTestCase):
+    """Warning-canary counterparts of the page-canary routing tests.
+
+    The page canary tests above cover the simulator's core behaviour;
+    these specifically pin that the warning canary (action=canary.warning,
+    severity=warning) is handled identically — the regression this whole
+    subsystem exists to catch applies to both action labels."""
+
+    def test_carve_out_routes_warning_canary_to_drill_channel(self):
+        receivers = resolve_receivers(
+            _config_with_carve_out(), WARNING_CANARY_ALERT_LABELS
+        )
+        self.assertEqual(receivers, ["drill-channel"])
+
+    def test_dropped_carve_out_falls_through_to_default(self):
+        # Without the carve-out and with no severity=warning route, the
+        # warning canary falls through to the catch-all "default"
+        # receiver — still NOT the configured drill-channel, so the
+        # check must fail.
+        ok, dispatches, detail = check_warning_canary_routing(
+            _config_without_carve_out(), "drill-channel"
+        )
+        self.assertFalse(ok)
+        self.assertEqual([d.receiver for d in dispatches], ["default"])
+        self.assertIn("canary.warning", detail)
+        self.assertIn("carve-out", detail)
+
+    def test_good_config_passes_for_warning_canary(self):
+        ok, dispatches, detail = check_warning_canary_routing(
+            _config_with_carve_out(), "drill-channel"
+        )
+        self.assertTrue(ok)
+        self.assertEqual([d.receiver for d in dispatches], ["drill-channel"])
+        self.assertEqual(detail, "")
+
+
+class CheckAuditWarningCanaryRoutingTaskTests(SimpleTestCase):
+    """End-to-end behaviour of the warning-canary routing task.
+
+    Mirrors CheckAuditPageCanaryRoutingTaskTests but routes through the
+    warning canary spec — so a regression on either canary surfaces in
+    the drill channel BEFORE the next staging run misreports.
+    """
+
+    @staticmethod
+    def _config_yaml(config_dict):
+        return yaml.safe_dump(config_dict)
+
+    @override_settings(
+        STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
+        STAGING_DRILL_RECEIVER=None,
+        STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+    )
+    def test_missing_drill_receiver_setting_fails_closed(self):
+        with patch.object(tasks, "_post_drill_channel") as post:
+            result = tasks.check_audit_warning_canary_routing()
+        self.assertEqual(result, "failed:misconfigured")
+        post.assert_called_once()
+        self.assertIs(post.call_args.args[0], tasks._WARNING_CANARY)
+        self.assertIn("warning canary", post.call_args.args[1])
+
+    @override_settings(
+        STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
+        STAGING_DRILL_RECEIVER="drill-channel",
+        STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+    )
+    def test_good_config_returns_ok_and_does_not_post(self):
+        raw = self._config_yaml(_config_with_carve_out())
+        with patch.object(
+            tasks, "_fetch_alertmanager_config_yaml", return_value=raw
+        ), patch.object(tasks, "_post_drill_channel") as post:
+            result = tasks.check_audit_warning_canary_routing()
+        self.assertEqual(result, "ok")
+        post.assert_not_called()
+
+    @override_settings(
+        STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
+        STAGING_DRILL_RECEIVER="drill-channel",
+        STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+    )
+    def test_dropped_carve_out_reports_to_drill_channel(self):
+        raw = self._config_yaml(_config_without_carve_out())
+        with patch.object(
+            tasks, "_fetch_alertmanager_config_yaml", return_value=raw
+        ), patch.object(tasks, "_post_drill_channel") as post:
+            result = tasks.check_audit_warning_canary_routing()
+        self.assertEqual(result, "failed:wrong_receiver")
+        post.assert_called_once()
+        message = post.call_args.args[1]
+        # Failure must name the canary action label and the AM config
+        # endpoint, not just "Alertmanager".
+        self.assertIn("canary.warning", message)
+        self.assertIn("/api/v2/status", message)
+
+    @override_settings(
+        STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
+        STAGING_DRILL_RECEIVER="drill-channel",
+        STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+    )
+    def test_inhibit_rule_targeting_canary_reports_inhibited(self):
+        config = dict(_config_with_carve_out())
+        config["inhibit_rules"] = [
+            {
+                "source_matchers": ['alertname="Maintenance"'],
+                "target_matchers": ['action="canary.warning"'],
+            }
+        ]
+        raw = self._config_yaml(config)
+        with patch.object(
+            tasks, "_fetch_alertmanager_config_yaml", return_value=raw
+        ), patch.object(tasks, "_post_drill_channel") as post:
+            result = tasks.check_audit_warning_canary_routing()
+        self.assertEqual(result, "failed:inhibited")
+        post.assert_called_once()
+        message = post.call_args.args[1]
+        self.assertIn("canary.warning", message)
+        self.assertIn("inhibit_rules", message)
+
+
+class PageCanaryInhibitDetectionTaskTests(SimpleTestCase):
+    """The page-canary routing task must also flag inhibit rules that
+    target the page canary — same silent-mute failure mode as the
+    warning canary, just on the more critical alert."""
+
+    @override_settings(
+        STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
+        STAGING_DRILL_RECEIVER="drill-channel",
+        STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+    )
+    def test_inhibit_rule_targeting_page_canary_reports_inhibited(self):
+        config = dict(_config_with_carve_out())
+        config["inhibit_rules"] = [
+            {
+                "source_matchers": ['alertname="Maintenance"'],
+                "target_matchers": ['action="canary.page"'],
+            }
+        ]
+        raw = yaml.safe_dump(config)
+        with patch.object(
+            tasks, "_fetch_alertmanager_config_yaml", return_value=raw
+        ), patch.object(tasks, "_post_drill_channel") as post:
+            result = tasks.check_audit_page_canary_routing()
+        self.assertEqual(result, "failed:inhibited")
+        post.assert_called_once()
+        message = post.call_args.args[1]
+        self.assertIn("canary.page", message)
+        self.assertIn("inhibit_rules", message)
+        self.assertIn("/api/v2/status", message)

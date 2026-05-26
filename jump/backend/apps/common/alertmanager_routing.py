@@ -330,9 +330,9 @@ def _dispatch(
 
 # ── Canary-specific helpers ──────────────────────────────────────────────
 
-# The label set the page canary emits. Mirrors ``_PAGE_CANARY`` in
-# ``apps/common/tasks.py`` and the ``AuditRecordFailuresPage`` rule in
-# ``ops/prometheus/audit_alerts.yml``. Kept here (rather than imported)
+# The label sets the canaries emit. Mirror ``_PAGE_CANARY`` and
+# ``_WARNING_CANARY`` in ``apps/common/tasks.py`` and the matching rules
+# in ``ops/prometheus/audit_alerts.yml``. Kept here (rather than imported)
 # so the routing check stays independent of the canary task module — a
 # bug in tasks.py must not be able to silently weaken the routing
 # assertion.
@@ -345,52 +345,153 @@ PAGE_CANARY_ALERT_LABELS: dict[str, str] = {
     "component": "audit-trail",
 }
 
+WARNING_CANARY_ALERT_LABELS: dict[str, str] = {
+    "alertname": "AuditRecordFailuresWarning",
+    "severity": "warning",
+    "action": "canary.warning",
+    "entity_type": "CanaryEntity",
+    "service": "jump-backend",
+    "component": "audit-trail",
+}
 
-def check_page_canary_routing(
-    config: Mapping[str, Any], expected_receiver: str
+def _target_matchers_for_inhibit_rule(rule: Mapping[str, Any]) -> list[_Matcher]:
+    """Collect the target-side matchers of an Alertmanager inhibit rule.
+
+    Inhibit rules carry source matchers (the alert that, when firing,
+    silences others) and target matchers (the alerts that get silenced).
+    For the canary check we only care about the target side: if the
+    canary labels match an inhibit rule's target, the canary is
+    silenceable and the appear-phase poll would see no active alert.
+    """
+    out: list[_Matcher] = []
+    for name, value in (rule.get("target_match") or {}).items():
+        out.append(_Matcher(name=str(name), op="=", value=str(value)))
+    for name, value in (rule.get("target_match_re") or {}).items():
+        pat = re.compile(str(value))
+        out.append(_Matcher(name=str(name), op="=~", value=str(value), pattern=pat))
+    for raw in rule.get("target_matchers") or []:
+        out.append(_parse_matcher_string(str(raw)))
+    return out
+
+
+def find_inhibiting_rules(
+    config: Mapping[str, Any], labels: Mapping[str, str]
+) -> list[Mapping[str, Any]]:
+    """Return inhibit_rules whose target matchers would match ``labels``.
+
+    An empty target-matcher set is treated as "does NOT match" rather
+    than "matches everything" — a rule with no target restrictions is
+    almost certainly a config mistake, not a deliberate global silence,
+    and silently reporting every canary as inhibited would drown the
+    real signal. The simulator surfaces the malformed rule via
+    ``resolve_receivers`` instead.
+    """
+    inhibiting: list[Mapping[str, Any]] = []
+    for raw in config.get("inhibit_rules") or []:
+        matchers = _target_matchers_for_inhibit_rule(raw)
+        if matchers and all(m.matches(labels) for m in matchers):
+            inhibiting.append(raw)
+    return inhibiting
+
+
+def check_canary_routing(
+    config: Mapping[str, Any],
+    *,
+    labels: Mapping[str, str],
+    action_label: str,
+    expected_receiver: str,
 ) -> tuple[bool, list[Dispatch], str]:
-    """Resolve the page canary's routing against ``config``.
+    """Resolve a canary's routing against ``config`` and check inhibitions.
 
-    Returns ``(ok, dispatches, detail)``:
+    Generic over both canaries (page and warning). Returns
+    ``(ok, dispatches, detail)``:
 
-    - ``ok`` is True iff every dispatched receiver equals
-      ``expected_receiver``. A single stray pager-receiver forwarded
-      via ``continue: true`` is a failure even if the drill receiver
-      is also in the list — Alertmanager would still page on-call.
+    - ``ok`` is True iff (a) no inhibit rule's target would match the
+      canary labels (i.e. the canary cannot be silenced by another
+      firing alert) AND (b) every dispatched receiver equals
+      ``expected_receiver``. A single stray non-drill receiver
+      forwarded via ``continue: true`` is a failure even if the drill
+      receiver is also in the list — Alertmanager would still dispatch
+      to whatever else matched.
     - ``dispatches`` is the dispatch-order list from
       :func:`resolve_dispatch`. Each entry carries both the resolved
       receiver and the matched-route path so callers can surface
       *which* route in the config was responsible without re-walking
-      the tree themselves.
-    - ``detail`` is a human-readable explanation of what went wrong
-      (empty string when ``ok`` is True), suitable for posting to the
-      drill channel. When ``ok`` is False the detail includes the
-      rendered matched-route path(s) so the worker log line (which
-      logs ``detail`` verbatim) is sufficient to locate the offending
-      route without opening Alertmanager's UI.
+      the tree themselves. Empty list when an inhibit rule short-
+      circuits the check.
+    - ``detail`` names the canary action label and the routing file /
+      AM config endpoint surface so the on-call reader knows exactly
+      which carve-out drifted, not just "Alertmanager broke". When
+      ``ok`` is False the detail includes the rendered matched-route
+      path(s) so the worker log line (which logs ``detail`` verbatim)
+      is sufficient to locate the offending route without opening
+      Alertmanager's UI.
     """
-    dispatches = resolve_dispatch(config, PAGE_CANARY_ALERT_LABELS)
-    receiver_names = [d.receiver for d in dispatches]
-    bad = [r for r in receiver_names if r != expected_receiver]
-    if not bad and dispatches:
-        return True, dispatches, ""
+    inhibiting = find_inhibiting_rules(config, labels)
+    if inhibiting:
+        return (
+            False,
+            [],
+            f"Alertmanager inhibit_rules would silence the "
+            f"action={action_label!r} canary: {inhibiting!r}. The "
+            f"appear-phase poll would see no active alert and report "
+            f"\"did not appear\" — fix the inhibit rule (or exclude the "
+            f"canary action label from its target_match*) in the "
+            f"staging Alertmanager config.",
+        )
+
+    dispatches = resolve_dispatch(config, labels)
     if not dispatches:
         return (
             False,
             dispatches,
-            "Alertmanager routing resolved to no receivers for the page "
-            "canary labels — config is malformed.",
+            f"Alertmanager routing resolved to no receivers for the "
+            f"action={action_label!r} canary labels — config is malformed.",
         )
+
+    receiver_names = [d.receiver for d in dispatches]
+    bad = [r for r in receiver_names if r != expected_receiver]
+    if not bad:
+        return True, dispatches, ""
     rendered_paths = "; ".join(d.render_path() for d in dispatches)
     return (
         False,
         dispatches,
-        f"Alertmanager would dispatch the page canary to "
-        f"{receiver_names!r} but expected only {expected_receiver!r}. "
-        f"Matched route(s): {rendered_paths}. "
-        f"The action=~\"canary\\..*\" carve-out has likely been dropped "
-        f"or reordered; the canary will page the real on-call rotation "
-        f"at 04:17 UTC if this is not fixed.",
+        f"Alertmanager would dispatch the action={action_label!r} "
+        f"canary to {receiver_names!r} but expected only "
+        f"{expected_receiver!r}. Matched route(s): {rendered_paths}. "
+        f"The action=~\"canary\\..*\" carve-out in the staging "
+        f"Alertmanager routing config has likely been dropped or "
+        f"reordered; the canary will be misrouted (and may page the "
+        f"real on-call rotation) if this is not fixed.",
+    )
+
+
+def check_page_canary_routing(
+    config: Mapping[str, Any], expected_receiver: str
+) -> tuple[bool, list[Dispatch], str]:
+    """Backward-compatible wrapper for the page-canary routing check.
+
+    Delegates to :func:`check_canary_routing` with the page canary's
+    labels and action label.
+    """
+    return check_canary_routing(
+        config,
+        labels=PAGE_CANARY_ALERT_LABELS,
+        action_label=PAGE_CANARY_ALERT_LABELS["action"],
+        expected_receiver=expected_receiver,
+    )
+
+
+def check_warning_canary_routing(
+    config: Mapping[str, Any], expected_receiver: str
+) -> tuple[bool, list[Dispatch], str]:
+    """Warning-canary counterpart of :func:`check_page_canary_routing`."""
+    return check_canary_routing(
+        config,
+        labels=WARNING_CANARY_ALERT_LABELS,
+        action_label=WARNING_CANARY_ALERT_LABELS["action"],
+        expected_receiver=expected_receiver,
     )
 
 
@@ -464,7 +565,11 @@ __all__ = [
     "Dispatch",
     "MatchedRouteStep",
     "PAGE_CANARY_ALERT_LABELS",
+    "WARNING_CANARY_ALERT_LABELS",
+    "check_canary_routing",
     "check_page_canary_routing",
+    "check_warning_canary_routing",
+    "find_inhibiting_rules",
     "load_config_with_lines",
     "resolve_dispatch",
     "resolve_receivers",
