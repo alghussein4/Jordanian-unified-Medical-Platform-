@@ -21,6 +21,7 @@ import os
 import tempfile
 from unittest.mock import patch
 
+from django.db import transaction
 from django.test import Client, TestCase
 from prometheus_client import CollectorRegistry, multiprocess
 from prometheus_client.values import MultiProcessValue
@@ -94,7 +95,8 @@ class RecordIncrementsCounterOnFailureTest(TestCase):
             side_effect=RuntimeError("simulated DB outage"),
         ):
             # record() is best-effort by contract — it MUST NOT re-raise.
-            audit.record(None, action, entity_type, 42)
+            with transaction.atomic():
+                audit.record(None, action, entity_type, 42)
 
         after = _scrape_counter_value(
             "audit_record_failures_total",
@@ -118,7 +120,8 @@ class RecordIncrementsCounterOnFailureTest(TestCase):
             "apps.common.audit.AuditEntry.objects.create",
             return_value=None,
         ):
-            audit.record(None, action, entity_type, 7)
+            with transaction.atomic():
+                audit.record(None, action, entity_type, 7)
         after = _scrape_counter_value(
             "audit_record_failures_total",
             action=action,
