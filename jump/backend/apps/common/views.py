@@ -1,9 +1,26 @@
+from django.http import HttpResponse
+from django.views import View
 from rest_framework import generics
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 
+from .metrics import registry
 from .models import AuditEntry
 from .serializers import AuditEntrySerializer
+
+
+class MetricsView(View):
+    """Expose in-process counters in Prometheus text format.
+
+    No auth: scrape from the deployment's internal network only. If the
+    service is ever exposed publicly, gate this behind the proxy / a
+    network ACL — counter values are operational, not sensitive, but
+    enumeration still leaks traffic shape.
+    """
+
+    def get(self, request, *args, **kwargs):
+        body = registry.render_prometheus()
+        return HttpResponse(body, content_type="text/plain; version=0.0.4; charset=utf-8")
 
 HISTORY_ALLOWED_ROLES = {"MOH", "DOCTOR", "HOSPITAL_COORDINATOR"}
 

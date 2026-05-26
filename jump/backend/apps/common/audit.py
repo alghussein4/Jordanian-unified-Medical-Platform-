@@ -1,5 +1,6 @@
 import logging
 
+from .metrics import audit_record_failures_total
 from .models import AuditEntry
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,13 @@ def record(request, action: str, entity_type: str, entity_id, *, before=None, af
             ip=ip[:64],
         )
     except Exception:
+        try:
+            audit_record_failures_total.inc(
+                labels={"action": action, "entity_type": entity_type},
+            )
+        except Exception:
+            # Never let metrics bookkeeping mask the original failure.
+            logger.exception("Failed to increment audit_record_failures_total")
         logger.exception(
             "Failed to record audit entry",
             extra={
