@@ -1,0 +1,277 @@
+"""Unit tests for ``apps.common.tasks.run_audit_alert_canary``.
+
+The canary itself runs only nightly in staging and only surfaces via a
+webhook, so a regression in its assertion logic (wrong label check,
+swallowed exception in the failure-report path, accidentally treating
+"Alertmanager unreachable" as success) would be invisible until either
+a real threshold drift slipped past or a canary failure failed to page
+the drill channel. These tests cover each of those failure modes so
+the canary stays trustworthy between runs.
+
+All HTTP I/O (to Alertmanager and the drill webhook), ``time.sleep``,
+``time.monotonic``, ``threading.Thread`` and ``call_command`` are
+mocked so the suite runs in milliseconds regardless of the real
+15-minute / 10-minute deadlines in the SUT.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+from unittest.mock import MagicMock, patch
+
+from django.test import SimpleTestCase, override_settings
+
+from apps.common import tasks
+from apps.common.tasks import run_audit_alert_canary
+
+
+ALERTMANAGER_URL = "https://alertmanager.staging.example.test"
+WEBHOOK_URL = "https://chat.staging.example.test/hook/abc"
+
+
+def _canary_alert(
+    *,
+    severity: str = tasks.CANARY_SEVERITY,
+    action: str = tasks.CANARY_ACTION,
+    entity_type: str = tasks.CANARY_ENTITY_TYPE,
+    alertname: str = tasks.CANARY_ALERT_NAME,
+) -> dict:
+    return {
+        "labels": {
+            "alertname": alertname,
+            "action": action,
+            "entity_type": entity_type,
+            "severity": severity,
+        },
+    }
+
+
+class _FakeResponse:
+    """Minimal stand-in for the object returned by ``urllib.request.urlopen``.
+
+    Supports both the ``with ... as resp:`` context-manager use the SUT
+    relies on and the ``.read()`` call inside it.
+    """
+
+    def __init__(self, body: bytes = b"") -> None:
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *_exc) -> bool:
+        return False
+
+
+class _InlineThread:
+    """Drop-in replacement for ``threading.Thread`` that runs ``target``
+    synchronously on ``start()``.
+
+    The canary spawns a background emitter so polling can overlap with
+    emission; for tests, running it inline removes the only source of
+    real concurrency and makes the assertions deterministic without
+    needing thread-join timing tricks.
+    """
+
+    def __init__(self, target=None, name=None, daemon=None) -> None:
+        self._target = target
+
+    def start(self) -> None:
+        if self._target is not None:
+            self._target()
+
+    def join(self, timeout=None) -> None:  # noqa: D401 - mimic API
+        return None
+
+
+class _FakeClock:
+    """Monotonically increasing fake clock; each call advances by ``step``.
+
+    Step is small enough that the SUT's 15-minute / 10-minute deadlines
+    are reached in tens of iterations (each iteration is a single
+    mocked ``urlopen`` call), so failure-path tests finish in
+    milliseconds without sleeping.
+    """
+
+    def __init__(self, step: float = 10.0) -> None:
+        self._t = 0.0
+        self._step = step
+
+    def monotonic(self) -> float:
+        self._t += self._step
+        return self._t
+
+
+def _build_urlopen(alert_sequence, webhook_calls, *, webhook_error=None):
+    """Return a fake ``urlopen`` covering both Alertmanager + webhook calls.
+
+    Alertmanager GETs are routed by URL substring; each call consumes
+    the next entry from ``alert_sequence`` (an entry is either a list
+    of alert dicts or an ``Exception`` to raise). Once the sequence is
+    exhausted the LAST entry is reused, so polling loops have a stable
+    terminal state without having to size the sequence to the deadline.
+
+    Webhook POSTs are appended to ``webhook_calls`` as decoded JSON so
+    tests can assert on the message body that would have been sent.
+    """
+    state = {"i": 0}
+
+    def fake_urlopen(req, timeout=None):
+        url = req.full_url if hasattr(req, "full_url") else req
+        if "/api/v2/alerts" in url:
+            idx = min(state["i"], len(alert_sequence) - 1)
+            state["i"] += 1
+            item = alert_sequence[idx]
+            if isinstance(item, BaseException):
+                raise item
+            return _FakeResponse(json.dumps(item).encode("utf-8"))
+        # Anything else is the drill-channel webhook POST.
+        webhook_calls.append({
+            "url": url,
+            "body": json.loads(req.data.decode("utf-8")),
+        })
+        if webhook_error is not None:
+            raise webhook_error
+        return _FakeResponse(b"")
+
+    return fake_urlopen
+
+
+@override_settings(
+    STAGING_ALERTMANAGER_URL=ALERTMANAGER_URL,
+    STAGING_DRILL_WEBHOOK_URL=WEBHOOK_URL,
+)
+class RunAuditAlertCanaryTests(SimpleTestCase):
+    """Behaviour of ``run_audit_alert_canary`` under each documented outcome."""
+
+    def setUp(self) -> None:
+        clock = _FakeClock(step=10.0)
+        patches = [
+            patch("apps.common.tasks.time.sleep", lambda *_a, **_k: None),
+            patch("apps.common.tasks.time.monotonic", clock.monotonic),
+            patch("apps.common.tasks.threading.Thread", _InlineThread),
+            patch("apps.common.tasks.call_command", MagicMock(return_value=None)),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.webhook_calls: list[dict] = []
+
+    def _install_urlopen(self, alert_sequence, **kw) -> None:
+        p = patch(
+            "apps.common.tasks.urllib.request.urlopen",
+            new=_build_urlopen(alert_sequence, self.webhook_calls, **kw),
+        )
+        p.start()
+        self.addCleanup(p.stop)
+
+    # (a) Happy path.
+    def test_happy_path_returns_ok_without_posting_to_drill_channel(self) -> None:
+        # First Alertmanager poll: canary alert is active with the
+        # expected labels (appear phase succeeds). Second poll: alert
+        # has cleared (resolve phase succeeds).
+        self._install_urlopen([[_canary_alert()], []])
+
+        result = run_audit_alert_canary()
+
+        self.assertEqual(result, "ok")
+        self.assertEqual(
+            self.webhook_calls, [],
+            "Happy path must not page the drill channel.",
+        )
+
+    # (b) Alert never appears.
+    def test_alert_never_appears_posts_failure_with_assertion_message(self) -> None:
+        self._install_urlopen([[]])  # Alertmanager always reports nothing active.
+
+        result = run_audit_alert_canary()
+
+        self.assertEqual(result, "failed:not_fired")
+        self.assertEqual(len(self.webhook_calls), 1)
+        msg = self.webhook_calls[0]["body"]["text"]
+        self.assertIn(tasks.CANARY_ALERT_NAME, msg)
+        self.assertIn("did not appear", msg)
+        self.assertIn(ALERTMANAGER_URL, msg, "Failure message links to staging AM.")
+
+    # (c) Alert appears with wrong labels.
+    def test_alert_with_wrong_severity_label_posts_failure(self) -> None:
+        # alertname/action/entity_type match (so the canary recognises it
+        # as "its" alert) but severity is wrong — the exact regression
+        # the label assertion exists to catch.
+        self._install_urlopen([[_canary_alert(severity="critical")]])
+
+        result = run_audit_alert_canary()
+
+        self.assertEqual(result, "failed:bad_labels")
+        self.assertEqual(len(self.webhook_calls), 1)
+        msg = self.webhook_calls[0]["body"]["text"]
+        self.assertIn("severity=", msg)
+        self.assertIn("'critical'", msg)
+        self.assertIn("expected 'warning'", msg)
+
+    # (d) Alert appears but never resolves.
+    def test_alert_never_resolves_posts_failure(self) -> None:
+        # Appear poll matches; every subsequent resolve poll keeps
+        # finding the same alert active, so the resolve deadline
+        # eventually expires.
+        self._install_urlopen([[_canary_alert()]])
+
+        result = run_audit_alert_canary()
+
+        self.assertEqual(result, "failed:not_resolved")
+        self.assertEqual(len(self.webhook_calls), 1)
+        msg = self.webhook_calls[0]["body"]["text"]
+        self.assertIn("did not", msg)
+        self.assertIn("resolve", msg)
+        self.assertIn(tasks.CANARY_ALERT_NAME, msg)
+
+    # (e) Alertmanager unreachable while polling.
+    def test_alertmanager_unreachable_is_treated_as_failure(self) -> None:
+        # Every poll raises a network error. Crucially this must NOT be
+        # treated as "alert resolved / nothing to see" — the canary
+        # cannot prove the alert fired, so it must page.
+        self._install_urlopen([urllib.error.URLError("connection refused")])
+
+        result = run_audit_alert_canary()
+
+        self.assertEqual(result, "failed:not_fired")
+        self.assertEqual(len(self.webhook_calls), 1)
+        msg = self.webhook_calls[0]["body"]["text"]
+        self.assertIn("did not appear", msg)
+
+    # (e′) Alertmanager URL missing entirely — fail-fast branch.
+    @override_settings(STAGING_ALERTMANAGER_URL=None)
+    def test_alertmanager_url_unset_fails_fast_and_pages(self) -> None:
+        # Capture the webhook POST even though no Alertmanager call
+        # should ever happen on this branch.
+        self._install_urlopen([[]])
+
+        result = run_audit_alert_canary()
+
+        self.assertEqual(result, "failed:misconfigured")
+        self.assertEqual(len(self.webhook_calls), 1)
+        msg = self.webhook_calls[0]["body"]["text"]
+        self.assertIn("STAGING_ALERTMANAGER_URL", msg)
+
+    # (f) Drill webhook unset — the failure must still leave a trail.
+    @override_settings(STAGING_DRILL_WEBHOOK_URL=None)
+    def test_drill_webhook_unset_logs_failure_without_crashing(self) -> None:
+        self._install_urlopen([[]])
+
+        with self.assertLogs("apps.common.tasks", level="ERROR") as cm:
+            result = run_audit_alert_canary()
+
+        self.assertEqual(result, "failed:not_fired")
+        self.assertEqual(
+            self.webhook_calls, [],
+            "No webhook configured → no POST should happen.",
+        )
+        joined = "\n".join(cm.output)
+        # Both the assertion itself and the "webhook unset" notice must
+        # land in the logs so the failure isn't completely silent.
+        self.assertIn("did not appear", joined)
+        self.assertIn("STAGING_DRILL_WEBHOOK_URL is unset", joined)
