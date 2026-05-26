@@ -435,6 +435,27 @@ class UrgencyWritePermissionTest(TestCase):
         after = AuditEntry.objects.filter(action="patient.urgency.update").count()
         self.assertEqual(after, before)
 
+    def test_urgency_update_and_audit_are_atomic(self):
+        """If the audit write fails, the urgency change must roll back too.
+
+        Documents that the read-old / save / audit-write sequence runs in a
+        single transaction, so a racing edit cannot leave the audit log out
+        of sync with the stored urgency.
+        """
+        from unittest.mock import patch as mock_patch
+        auth(self.client, self.doctor)
+        with mock_patch(
+            "apps.patients.views.record",
+            side_effect=RuntimeError("simulated audit failure"),
+        ):
+            with self.assertRaises(RuntimeError):
+                self.client.patch(self.url, {"urgency": "critical"}, format="json")
+        self.patient.refresh_from_db()
+        self.assertEqual(self.patient.urgency, "routine")
+        self.assertEqual(
+            AuditEntry.objects.filter(action="patient.urgency.update").count(), 0
+        )
+
 
 @override_settings(REST_FRAMEWORK=NO_THROTTLE)
 class PatientCannotSeeCriticalAlertNotesTest(TestCase):

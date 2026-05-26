@@ -1,3 +1,4 @@
+from django.db import transaction
 from rest_framework import viewsets, generics
 from rest_framework.decorators import action
 from rest_framework.generics import get_object_or_404
@@ -81,24 +82,42 @@ class PatientViewSet(viewsets.ModelViewSet):
         # Triage urgency drives the critical-alert banner; only bedside
         # clinicians and coordinators (not lab techs / radiologists /
         # neurologists) may change it. Audit every actual change.
-        old_urgency = patient.urgency
-        wants_urgency_change = (
+        #
+        # Wrap the read-old / save / audit-write sequence in a single atomic
+        # block with a row-level lock on the patient. Under heavy concurrent
+        # edits to the same patient this prevents the audit row's "before"
+        # value from drifting away from what was actually overwritten by a
+        # racing request — readers serialize on the locked row, so each
+        # writer sees a consistent old→new pair and commits both rows
+        # together (or rolls both back).
+        if (
             "urgency" in request.data
-            and request.data.get("urgency") != old_urgency
-        )
-        if wants_urgency_change and request.user.role not in URGENCY_WRITER_ROLES:
+            and request.data.get("urgency") != patient.urgency
+            and request.user.role not in URGENCY_WRITER_ROLES
+        ):
             raise PermissionDenied(
                 "Your role is not permitted to change patient urgency."
             )
-        response = super().update(request, *args, **kwargs)
-        if wants_urgency_change:
-            patient.refresh_from_db(fields=["urgency"])
-            if patient.urgency != old_urgency:
-                record(
-                    request, "patient.urgency.update", "patient", patient.id,
-                    before={"urgency": old_urgency},
-                    after={"urgency": patient.urgency},
+        with transaction.atomic():
+            locked = Patient.objects.select_for_update().get(pk=patient.pk)
+            old_urgency = locked.urgency
+            wants_urgency_change = (
+                "urgency" in request.data
+                and request.data.get("urgency") != old_urgency
+            )
+            response = super().update(request, *args, **kwargs)
+            if wants_urgency_change:
+                new_urgency = (
+                    Patient.objects.filter(pk=patient.pk)
+                    .values_list("urgency", flat=True)
+                    .first()
                 )
+                if new_urgency != old_urgency:
+                    record(
+                        request, "patient.urgency.update", "patient", patient.id,
+                        before={"urgency": old_urgency},
+                        after={"urgency": new_urgency},
+                    )
         return response
 
     def destroy(self, request, *args, **kwargs):
