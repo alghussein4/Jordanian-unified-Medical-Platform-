@@ -407,6 +407,122 @@ class MatchedRoutePathTests(SimpleTestCase):
         self.assertEqual(d.path[1].receiver, "oncall-pager")
 
 
+class MatchedRouteLineNumbersTests(SimpleTestCase):
+    """When the config is loaded via ``load_config_with_lines``, the
+    rendered matched-route path must carry an ``@ L<n>`` source-line
+    annotation on each route node — counting routes by hand from the
+    top of the staging Alertmanager config is fine for a 50-line
+    file, painful once nested routes and ``continue: true`` blocks
+    pile up. The line number lets on-call jump straight to the
+    offending line in their editor."""
+
+    _DROPPED_CARVE_OUT_YAML = (
+        "route:\n"              # L1
+        "  receiver: default\n" # L2  ← root mapping starts here
+        "  routes:\n"           # L3
+        "    - match:\n"        # L4  ← routes[0] mapping starts here
+        "        severity: page\n"  # L5
+        "      receiver: oncall-pager\n"  # L6
+    )
+
+    def test_render_path_includes_source_line_numbers(self):
+        config = alertmanager_routing.load_config_with_lines(
+            self._DROPPED_CARVE_OUT_YAML
+        )
+        dispatches = resolve_dispatch(config, PAGE_CANARY_ALERT_LABELS)
+        self.assertEqual(len(dispatches), 1)
+        # Root mapping's first key is on L2; the matched child route's
+        # first key (``match:``) is on L4. Format must place the line
+        # number right after the route token and before any matcher
+        # parens — see the task spec example:
+        # ``routes[0] @ L42 (severity="page") → receiver=oncall-pager``.
+        self.assertEqual(
+            dispatches[0].render_path(),
+            'route @ L2 → routes[0] @ L4 (severity="page") '
+            "→ receiver=oncall-pager",
+        )
+
+    def test_step_carries_typed_line_number(self):
+        """Callers that want to render the path differently (or log
+        individual line numbers) need access to the underlying data,
+        not just the pre-rendered string."""
+        config = alertmanager_routing.load_config_with_lines(
+            self._DROPPED_CARVE_OUT_YAML
+        )
+        steps = resolve_dispatch(config, PAGE_CANARY_ALERT_LABELS)[0].path
+        self.assertEqual(steps[0].line, 2)
+        self.assertEqual(steps[1].line, 4)
+
+    def test_line_numbers_absent_when_loaded_without_line_info(self):
+        """Plain-dict input (programmatic callers, older tests) has
+        no line info available. The renderer must drop the ``@ L<n>``
+        annotation in that case rather than emit a misleading
+        synthetic line number — and rather than crash on every
+        existing call site that builds configs in Python."""
+        dispatches = resolve_dispatch(
+            _config_without_carve_out(), PAGE_CANARY_ALERT_LABELS
+        )
+        path = dispatches[0].render_path()
+        self.assertNotIn("@ L", path)
+        # And the legacy index-only format is preserved verbatim so
+        # the existing MatchedRoutePathTests assertions stay valid.
+        self.assertEqual(
+            path,
+            'route → routes[0] (severity="page") → receiver=oncall-pager',
+        )
+        for step in dispatches[0].path:
+            self.assertIsNone(step.line)
+
+    def test_nested_route_line_numbers(self):
+        """Each intermediate route on a nested path must carry its
+        own line number so on-call can navigate the nested structure
+        — not just the leaf."""
+        raw = (
+            "route:\n"                          # L1
+            "  receiver: default\n"             # L2
+            "  routes:\n"                       # L3
+            "    - match:\n"                    # L4
+            "        service: jump-backend\n"   # L5
+            "      receiver: jump-team\n"       # L6
+            "      routes:\n"                   # L7
+            "        - matchers:\n"             # L8
+            "            - 'action=~\"canary\\..*\"'\n"  # L9
+            "          receiver: drill-channel\n"        # L10
+        )
+        config = alertmanager_routing.load_config_with_lines(raw)
+        dispatches = resolve_dispatch(config, PAGE_CANARY_ALERT_LABELS)
+        self.assertEqual(len(dispatches), 1)
+        lines = [s.line for s in dispatches[0].path]
+        # root → outer match-on-service route → inner canary carve-out.
+        self.assertEqual(lines, [2, 4, 8])
+        rendered = dispatches[0].render_path()
+        self.assertIn("route @ L2", rendered)
+        self.assertIn("routes[0] @ L4", rendered)
+        self.assertIn("routes[0] @ L8", rendered)
+
+    def test_loader_does_not_leak_line_into_matcher_traversal(self):
+        """``__line__`` must be attached as an attribute, NOT a dict
+        key — otherwise inner mappings like ``match:`` would carry a
+        spurious ``__line__`` key that ``_matchers_for_route`` would
+        turn into a synthetic ``__line__="N"`` matcher, silently
+        weakening the whole routing assertion."""
+        config = alertmanager_routing.load_config_with_lines(
+            self._DROPPED_CARVE_OUT_YAML
+        )
+        # The inner match dict must not have leaked the line as a key.
+        match_dict = config["route"]["routes"][0]["match"]
+        self.assertNotIn("__line__", match_dict)
+        # And resolution must still produce exactly the same receiver
+        # set as the plain-dict equivalent — proof that no synthetic
+        # matcher snuck in.
+        self.assertEqual(
+            resolve_receivers(config, PAGE_CANARY_ALERT_LABELS),
+            resolve_receivers(
+                _config_without_carve_out(), PAGE_CANARY_ALERT_LABELS
+            ),
+        )
+
+
 class CheckAuditPageCanaryRoutingTaskTests(SimpleTestCase):
     """End-to-end behaviour of the scheduled task: misconfig fails
     closed, fetch errors fail closed, a bad config posts to the drill
@@ -475,12 +591,16 @@ class CheckAuditPageCanaryRoutingTaskTests(SimpleTestCase):
         # The drill-channel message must include the matched-route
         # path so on-call can open the offending route in the staging
         # Alertmanager config without re-running the UI's "test
-        # matching tree" bisector.
+        # matching tree" bisector. The path must carry an ``@ L<n>``
+        # source-line annotation on each route node — counting routes
+        # from the top of the file is painful once nested routes pile
+        # up; the line number lets on-call jump straight to the
+        # offending line in their editor.
         self.assertIn("Matched route(s):", message)
-        self.assertIn(
-            'route → routes[0] (severity="page") → receiver=oncall-pager',
-            message,
-        )
+        self.assertIn('(severity="page")', message)
+        self.assertIn("receiver=oncall-pager", message)
+        self.assertRegex(message, r"routes\[0\] @ L\d+")
+        self.assertRegex(message, r"route @ L\d+")
 
     @override_settings(
         STAGING_ALERTMANAGER_URL="https://am.staging.example.com",

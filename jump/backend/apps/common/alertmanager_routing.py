@@ -153,6 +153,19 @@ def _route_matches(route: Mapping[str, Any], labels: Mapping[str, str]) -> bool:
     return all(m.matches(labels) for m in _matchers_for_route(route))
 
 
+def _route_line(route: Mapping[str, Any]) -> int | None:
+    """Return the 1-indexed source line of ``route``'s YAML mapping.
+
+    Recovers the line from the ``__line__`` attribute attached by
+    :func:`load_config_with_lines` (a ``dict`` subclass instance).
+    Returns ``None`` for plain dicts that were built programmatically
+    or parsed with the stock ``yaml.safe_load`` — render_path then
+    drops the ``@ L<n>`` annotation entirely rather than emitting a
+    misleading line number.
+    """
+    return getattr(route, "__line__", None)
+
+
 @dataclasses.dataclass(frozen=True)
 class MatchedRouteStep:
     """One node on the path the route-tree walk took to a receiver.
@@ -162,12 +175,22 @@ class MatchedRouteStep:
     canonical-form matcher strings on this route (empty tuple for the
     root, which has no matchers). ``receiver`` is the *effective*
     receiver at this step — the route's own ``receiver`` if set,
-    otherwise the receiver inherited from the parent.
+    otherwise the receiver inherited from the parent. ``line`` is the
+    1-indexed source line number of this route's mapping in the
+    original YAML, when the config was loaded via
+    :func:`load_config_with_lines`; ``None`` when the config came
+    from a plain dict (tests, programmatic callers) and no line info
+    is available. Surfaced via :meth:`Dispatch.render_path` so on-call
+    can jump straight to the offending line in their editor instead
+    of counting routes from the top of the staging Alertmanager
+    config — fine for a 50-line file, painful once nested routes and
+    ``continue: true`` blocks pile up.
     """
 
     index: int | None
     matchers: tuple[str, ...]
     receiver: str
+    line: int | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -190,6 +213,14 @@ class Dispatch:
         parts: list[str] = []
         for step in self.path:
             head = "route" if step.index is None else f"routes[{step.index}]"
+            # ``@ L<n>`` is included whenever the loader recovered a
+            # source line for this node (i.e. the config came through
+            # ``load_config_with_lines``). On-call counts routes by
+            # hand from the top of the staging Alertmanager config
+            # otherwise, which gets painful fast with nested routes
+            # and ``continue: true`` blocks.
+            if step.line is not None:
+                head += f" @ L{step.line}"
             if step.matchers:
                 head += f" ({', '.join(step.matchers)})"
             parts.append(head)
@@ -249,6 +280,7 @@ def resolve_dispatch(
         index=None,
         matchers=_render_route_matchers(root),
         receiver=own_receiver,
+        line=_route_line(root),
     )
     return _dispatch(root, labels, inherited_receiver=None, prefix=(root_step,))
 
@@ -277,6 +309,7 @@ def _dispatch(
             index=idx,
             matchers=_render_route_matchers(child),
             receiver=child_receiver,
+            line=_route_line(child),
         )
         matched.extend(
             _dispatch(
@@ -361,11 +394,78 @@ def check_page_canary_routing(
     )
 
 
+# ── YAML loader that preserves source line numbers ──────────────────────
+#
+# Stock ``yaml.safe_load`` discards source locations, so a path rendered
+# from its output can only report ``routes[N]`` indices — leaving on-call
+# to count routes from the top of the staging Alertmanager config to
+# locate the offending one. ``load_config_with_lines`` returns the same
+# nested-dict structure but tags every mapping with a 1-indexed
+# ``__line__`` attribute (recovered by :func:`_route_line`) so
+# :meth:`Dispatch.render_path` can emit ``routes[0] @ L42 …``.
+#
+# Implementation note: we attach the line as an *attribute* on a ``dict``
+# subclass rather than as an extra key. Storing it as a key would leak
+# into ``route.get("match")`` / ``route.get("matchers")`` traversals (the
+# inner ``match:`` dict would also carry a ``__line__`` key and start
+# matching alerts on a synthetic label), which would silently weaken the
+# whole routing assertion.
+
+
+_LINE_LOADER: Any = None
+
+
+def _build_line_loader() -> Any:
+    global _LINE_LOADER
+    if _LINE_LOADER is not None:
+        return _LINE_LOADER
+    import yaml
+
+    class _LinedDict(dict):  # type: ignore[type-arg]
+        pass
+
+    class _LineLoader(yaml.SafeLoader):
+        pass
+
+    def _construct_mapping(loader: Any, node: Any) -> _LinedDict:
+        loader.flatten_mapping(node)
+        pairs = loader.construct_pairs(node, deep=True)
+        result = _LinedDict(pairs)
+        # ``start_mark.line`` is 0-indexed; editors and ops runbooks
+        # speak 1-indexed line numbers, so normalise here.
+        result.__line__ = node.start_mark.line + 1  # type: ignore[attr-defined]
+        return result
+
+    _LineLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+        _construct_mapping,
+    )
+    _LINE_LOADER = _LineLoader
+    return _LineLoader
+
+
+def load_config_with_lines(raw_yaml: str) -> Any:
+    """Parse an Alertmanager YAML config, tagging mappings with line info.
+
+    Returns the same nested-dict structure as ``yaml.safe_load`` but
+    every mapping carries a ``__line__`` attribute pointing at the
+    1-indexed source line of its first key. Used by the routing check
+    so :meth:`Dispatch.render_path` can surface line numbers alongside
+    route indices — see :class:`MatchedRouteStep`. Safe to call on any
+    YAML the stock SafeLoader would accept (it is a SafeLoader
+    subclass with only the default-mapping constructor overridden).
+    """
+    import yaml
+
+    return yaml.load(raw_yaml, Loader=_build_line_loader())
+
+
 __all__ = [
     "Dispatch",
     "MatchedRouteStep",
     "PAGE_CANARY_ALERT_LABELS",
     "check_page_canary_routing",
+    "load_config_with_lines",
     "resolve_dispatch",
     "resolve_receivers",
 ]

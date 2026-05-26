@@ -47,6 +47,7 @@ from apps.common.alertmanager_routing import (
     PAGE_CANARY_ALERT_LABELS,
     Dispatch,
     check_page_canary_routing,
+    load_config_with_lines,
 )
 from apps.common.metrics import (
     audit_canary_webhook_failures_total,
@@ -1004,7 +1005,10 @@ def check_audit_page_canary_routing() -> str:
     import yaml  # type: ignore[import-untyped]
 
     try:
-        config = yaml.safe_load(raw_yaml)
+        # Use the line-preserving loader so the matched-route path in
+        # any failure message can point at the offending route's source
+        # line, not just its index — see load_config_with_lines.
+        config = load_config_with_lines(raw_yaml)
     except yaml.YAMLError as exc:
         _post_routing_failure(
             f"Alertmanager config.original is not valid YAML: {exc!r}.",
