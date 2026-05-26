@@ -33,7 +33,8 @@ from urllib.parse import urlsplit
 import yaml
 
 
-RULE_FILE = Path(__file__).resolve().parent / "audit_alerts.yml"
+RULE_DIR = Path(__file__).resolve().parent
+RULE_FILE = RULE_DIR / "audit_alerts.yml"
 
 EXPECTED_RULE_LABELS: dict[str, dict[str, str]] = {
     "AuditRecordFailuresWarning": {
@@ -88,6 +89,66 @@ def _load_rules_by_alertname(path: Path) -> dict[str, dict]:
             if name:
                 rules[name] = rule
     return rules
+
+
+def discover_rule_files(directory: Path = RULE_DIR) -> list[Path]:
+    """Return every Prometheus *alert rule* file under ``directory``.
+
+    A file qualifies if it parses as YAML with a top-level ``groups``
+    list containing at least one ``rules`` entry with an ``alert`` key.
+    Sibling configs like ``scrape.yml`` / ``remote_write.yml`` use
+    different top-level keys and are skipped, so this picks up any
+    new rule file dropped into the directory without an explicit
+    allow-list to maintain.
+    """
+    found: list[Path] = []
+    for path in sorted(directory.glob("*.yml")):
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        groups = doc.get("groups")
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            for rule in group.get("rules") or []:
+                if isinstance(rule, dict) and rule.get("alert"):
+                    found.append(path)
+                    break
+            else:
+                continue
+            break
+    return found
+
+
+def check_runbook_hosts(path: Path) -> list[str]:
+    """Apply the runbook-URL shape check to every alert in ``path``.
+
+    The audit-specific label/annotation contract in :func:`check` only
+    runs on ``audit_alerts.yml``; this check is the cross-file gate
+    so any rule file the team owns also fails the lint when its
+    ``runbook`` annotation points off the approved-host allow-list
+    (or is otherwise malformed). Rules without a ``runbook`` are
+    skipped here — presence is enforced for audit rules by
+    :func:`check`, and non-audit files can grow their own presence
+    contract separately.
+    """
+    errors: list[str] = []
+    for alertname, rule in _load_rules_by_alertname(path).items():
+        annotations = rule.get("annotations") or {}
+        if not isinstance(annotations, dict):
+            continue
+        if "runbook" not in annotations:
+            continue
+        value = annotations["runbook"]
+        if isinstance(value, str) and value.strip() == "":
+            continue
+        errors.extend(_check_runbook_url(path, alertname, value))
+    return errors
 
 
 def check(path: Path = RULE_FILE) -> list[str]:
@@ -197,16 +258,26 @@ def _check_runbook_url(path: Path, alertname: str, value: object) -> list[str]:
 
 def main() -> int:
     errors = check()
+    rule_files = discover_rule_files()
+    for path in rule_files:
+        if path == RULE_FILE:
+            # check() already runs the full audit-rule contract,
+            # including runbook-host, on this file.
+            continue
+        errors.extend(check_runbook_hosts(path))
     if errors:
         sys.stderr.write(
-            "Audit-alert label contract violated:\n"
+            "Alert-rule contract violated:\n"
             + "".join(f"  - {e}\n" for e in errors)
         )
         return 1
     print(
         f"OK: {len(EXPECTED_RULE_LABELS)} audit alert rule(s) carry the "
         f"label set the staging canary asserts on, and non-empty "
-        f"{', '.join(REQUIRED_ANNOTATIONS)} annotations for on-call."
+        f"{', '.join(REQUIRED_ANNOTATIONS)} annotations for on-call. "
+        f"Runbook hosts on the approved allow-list across "
+        f"{len(rule_files)} rule file(s): "
+        f"{', '.join(p.name for p in rule_files)}."
     )
     return 0
 

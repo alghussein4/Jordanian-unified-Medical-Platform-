@@ -17,6 +17,8 @@ the drift before staging does.
 from __future__ import annotations
 
 import importlib.util
+import tempfile
+import textwrap
 from pathlib import Path
 
 import yaml
@@ -196,6 +198,90 @@ class RunbookUrlShapeCheckTests(SimpleTestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("githhub.com", errors[0])
         self.assertIn("allow-list", errors[0])
+
+    def test_discover_rule_files_picks_up_audit_alerts_and_skips_configs(self):
+        """The discovery helper finds rule files by structure, not name.
+
+        ``audit_alerts.yml`` is a rule file (``groups`` → ``rules`` →
+        ``alert``) and must be picked up; sibling configs like
+        ``scrape.yml`` / ``remote_write.yml`` use different top-level
+        keys and must be skipped so the cross-file lint doesn't try to
+        read alert annotations out of a scrape config.
+        """
+        found = self.module.discover_rule_files()
+        names = {p.name for p in found}
+        self.assertIn("audit_alerts.yml", names)
+        self.assertNotIn("scrape.yml", names)
+        self.assertNotIn("remote_write.yml", names)
+
+    def test_runbook_host_check_runs_on_a_non_audit_rule_file(self):
+        """A non-audit rule file with an off-allow-list runbook host fails.
+
+        This is the cross-file gate the task adds: even though the
+        audit-specific label contract only applies to
+        ``audit_alerts.yml``, every rule file the team owns must have
+        its ``runbook`` annotation point at an approved host. The
+        failure message must name the file, the rule, and the
+        offending host so on-call can find it from the lint output.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            bad_file = tmp_dir / "scrape_alerts.yml"
+            bad_file.write_text(
+                textwrap.dedent(
+                    """
+                    groups:
+                      - name: jump-scrape
+                        rules:
+                          - alert: ScrapeTargetDown
+                            expr: up == 0
+                            for: 5m
+                            labels:
+                              severity: warning
+                            annotations:
+                              summary: "Scrape target down"
+                              description: "A scrape target stopped responding."
+                              runbook: https://githhub.com/org/repo/runbooks/scrape.md
+                    """
+                ).strip()
+                + "\n",
+                encoding="utf-8",
+            )
+            errors = self.module.check_runbook_hosts(bad_file)
+        self.assertEqual(len(errors), 1, msg=errors)
+        msg = errors[0]
+        self.assertIn("scrape_alerts.yml", msg)
+        self.assertIn("ScrapeTargetDown", msg)
+        self.assertIn("githhub.com", msg)
+        self.assertIn("allow-list", msg)
+
+    def test_runbook_host_check_passes_on_a_non_audit_rule_file(self):
+        """A non-audit rule file with an approved host produces no errors."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            good_file = tmp_dir / "scrape_alerts.yml"
+            good_file.write_text(
+                textwrap.dedent(
+                    """
+                    groups:
+                      - name: jump-scrape
+                        rules:
+                          - alert: ScrapeTargetDown
+                            expr: up == 0
+                            for: 5m
+                            labels:
+                              severity: warning
+                            annotations:
+                              summary: "Scrape target down"
+                              description: "A scrape target stopped responding."
+                              runbook: https://github.com/org/repo/runbooks/scrape.md
+                    """
+                ).strip()
+                + "\n",
+                encoding="utf-8",
+            )
+            errors = self.module.check_runbook_hosts(good_file)
+        self.assertEqual(errors, [])
 
     def test_full_check_accepts_current_runbook_urls(self):
         """The committed ``audit_alerts.yml`` runbook URLs satisfy the lint.
