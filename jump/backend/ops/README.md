@@ -188,6 +188,31 @@ Use `action="canary.warning"` / `entity_type="CanaryEntity"` (not
 the `drill.*` labels) so canary noise is trivially filterable out of
 the dashboard and the drill log.
 
+### Silencing the canary for planned staging Alertmanager downtime
+
+The canary asserts an Alertmanager round-trip, so any planned staging
+Alertmanager outage (upgrade, config migration, network maintenance)
+will cause the nightly `apps.common.tasks.run_audit_alert_canary` task
+to post a "did not appear in Alertmanager within 15 minutes" failure
+to the drill channel. To suppress that during a planned window:
+
+1. **Preferred — silence in Alertmanager itself.** Create a silence
+   matching `alertname="AuditRecordFailuresWarning"` AND
+   `action="canary.warning"` covering the maintenance window. The
+   canary task polls Alertmanager with `silenced=false`, so a silenced
+   alert is still treated as "did not fire" — meaning a silence in
+   Alertmanager alone is **not enough**. Pair it with step 2.
+2. **Pause the Beat entry.** In the staging Celery Beat instance,
+   either comment out the `"audit-alert-canary"` entry in
+   `jump/settings_staging.py` and redeploy Beat, or stop the staging
+   Beat workflow for the duration of the window. Restore both
+   immediately after maintenance ends and confirm the next nightly
+   run passes — a canary that is silenced and then forgotten is the
+   exact silent-threshold-drift failure mode this canary exists to
+   prevent. Log the pause + restore in
+   [`drill_log.md`](./drill_log.md) under a
+   `canary silenced for maintenance` entry.
+
 ## Auth note
 
 `/api/v1/metrics` is unauthenticated by design (see
