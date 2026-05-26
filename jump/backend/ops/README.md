@@ -34,6 +34,79 @@ counter they observe.
    `grafana/audit_trail_dashboard.json`. Select the Prometheus
    datasource that scrapes the backend.
 
+## Fire drill
+
+The alert rules and Grafana panel above are useless if they have never
+been exercised against a real failure. Re-run this drill in a non-prod
+environment whenever you change the alert thresholds, the metric
+labels, or the on-call routing — and at least once per quarter so the
+runbook stays honest.
+
+### Tooling
+
+`apps.common.management.commands.force_audit_failure` is a Django
+management command that calls `apps.common.audit.record()` with a
+poisoned request object, forcing the `except Exception` branch and
+incrementing `audit_record_failures_total` without touching real audit
+data. It refuses to run with `DEBUG=False` unless you pass
+`--i-know-this-is-not-prod`, and it should **never** be run in
+production — it drops audit rows by design.
+
+### Procedure
+
+1. Pick a non-prod deployment that is scraped by the same Prometheus
+   server as prod (or a staging Prometheus loaded with
+   `prometheus/audit_alerts.yml`) and whose alerts route to a drill
+   channel, not the real on-call pager. Confirm the routing target
+   before step 3.
+2. From the backend host, drive the warning threshold first. The
+   warning rule is `rate(audit_record_failures_total[5m]) > 0` for
+   10m, so a slow trickle is enough:
+
+   ```bash
+   python manage.py force_audit_failure \
+       --action drill.warning --entity-type DrillEntity \
+       --count 24 --interval 30
+   ```
+
+   This emits one failure every 30s for ~12 minutes. Expect
+   `AuditRecordFailuresWarning` to fire within ~10 minutes of the
+   first failure (5m rate window + 10m `for:`). Confirm it lands in
+   the drill channel and that the alert labels include
+   `action="drill.warning"`, `entity_type="DrillEntity"`.
+3. Then drive the page threshold. The page rule is
+   `rate(audit_record_failures_total[5m]) > 0.1` for 5m, i.e. > ~30
+   failures spread across a 5m window, sustained:
+
+   ```bash
+   python manage.py force_audit_failure \
+       --action drill.page --entity-type DrillEntity \
+       --count 120 --interval 2
+   ```
+
+   This emits one failure every 2s for ~4 minutes, holding the 5m
+   rate above 0.1/s. Expect `AuditRecordFailuresPage` to fire within
+   ~5 minutes of the rate crossing the threshold. Confirm severity
+   `page` routes to the on-call drill target.
+4. Open the **JUMP — Audit Trail Health** Grafana dashboard. The top
+   "Audit record failures — rate (5m)" panel should show two distinct
+   series, `drill.warning / DrillEntity` and `drill.page / DrillEntity`,
+   separated in the legend and graph. The "Failures by (action,
+   entity_type) — last 15m" table should list both rows with their
+   increase counts. If the panel does not break down by label,
+   re-check the `sum by (action, entity_type)` clause in the panel
+   query and the alert rules — that grouping is what lets on-call
+   tell a single-entity regression from a database-wide outage.
+5. Let the metric drain. The `_total` counter is monotonic, so the
+   `rate()` will fall back to zero on its own after 5m of no new
+   failures and the alerts will resolve. Confirm the resolve
+   notification also lands in the drill channel.
+6. File the drill result (date, who ran it, which alerts fired, time
+   from first failure to alert, anything that surprised you) in the
+   on-call log. If anything did not behave as documented above, fix
+   the rule / panel / routing before the next prod incident does it
+   for you.
+
 ## Auth note
 
 `/api/v1/metrics` is unauthenticated by design (see
