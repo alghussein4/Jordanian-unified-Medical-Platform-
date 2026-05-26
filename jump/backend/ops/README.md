@@ -56,6 +56,25 @@ counter they observe.
   `python3` step and then
   `promtool check rules /tmp/dashboard_synthetic_rules__<name>.yml`
   for the dashboard you are editing.
+  The same workflow also runs a second job,
+  `dashboard-metric-names-exported`, that closes the parse-clean-but-
+  "No data"-forever gap: a panel `expr` can parse fine yet reference
+  a metric name (e.g. `audit_record_failures_total`) that the backend
+  was refactored to rename or drop, and today that only surfaces when
+  an operator opens the dashboard to a blank panel. The job imports
+  `apps/common/metrics.py` against the pinned `prometheus-client`
+  version the backend ships, walks the `REGISTRY` to collect the
+  metric family / sample names the backend will actually expose at
+  `/api/v1/metrics` (deriving `_total` / `_created` / `_bucket` /
+  `_sum` / `_count` suffixes from each family's type, since labeled
+  counters have no materialized samples until first observation),
+  extracts the metric-name references from each panel's `expr` by
+  stripping string literals, label selectors, range selectors, and
+  aggregation modifier clauses and then filtering out PromQL
+  function / aggregator / keyword tokens, and fails the PR if any
+  remaining reference is not in the exported set. A counter rename
+  in `apps/common/metrics.py` that forgets to update this dashboard
+  is caught in CI instead of going silent until on-call notices.
 
 ## How to apply
 

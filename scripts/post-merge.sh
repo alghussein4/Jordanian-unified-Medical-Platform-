@@ -9,6 +9,6 @@ fi
 
 if [ -f jump/frontend/package.json ]; then
   cd jump/frontend
-  npm install --no-audit --no-fund --silent
+  npm install --no-audit --no-fund --silent --legacy-peer-deps
   cd - >/dev/null
 fi
