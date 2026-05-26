@@ -28,13 +28,17 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import math
+import re
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
 
+import yaml
 from celery import shared_task
 from django.conf import settings
 from django.core.management import call_command
@@ -48,87 +52,241 @@ logger = logging.getLogger(__name__)
 _POLL_INTERVAL_SECONDS = 30
 
 
+# Path to the Prometheus rule file that the canary asserts against. The
+# canary's deadlines, alert names, severity labels and emission shape
+# are all derived from this file at module-load time so a change to the
+# rule (e.g. a tuned ``for:`` window or a renamed alert) cannot drift
+# silently away from the canary that exists to prove the rule still
+# fires — which is the whole point of the canary.
+RULE_FILE_PATH = (
+    Path(__file__).resolve().parent.parent.parent
+    / "ops" / "prometheus" / "audit_alerts.yml"
+)
+
+
+_DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+_DURATION_RE = re.compile(r"^(\d+)([smhd])$")
+# Pulls the ``[5m]`` window out of a Prometheus ``rate(metric[window])``
+# expression. The window is the second piece of context (alongside
+# ``for:``) the canary needs to size its appear / resolve deadlines.
+_RATE_WINDOW_RE = re.compile(r"\brate\s*\(\s*[^)\[]+\[\s*(\d+[smhd])\s*\]\s*\)")
+
+
+def _parse_prom_duration(raw: str) -> int:
+    """Parse a single-unit Prometheus duration like ``10m`` into seconds.
+
+    Prometheus rule files in this repo only use one-unit durations
+    (``30s``, ``5m``, ``10m``); compound forms like ``1h30m`` are not
+    used and intentionally not supported — if one shows up, fail loudly
+    at import time rather than silently truncating it.
+    """
+    m = _DURATION_RE.match(raw.strip())
+    if not m:
+        raise ValueError(
+            f"Unsupported Prometheus duration {raw!r}; expected a single "
+            f"unit like '30s', '5m', '10m'."
+        )
+    return int(m.group(1)) * _DURATION_UNITS[m.group(2)]
+
+
+@dataclasses.dataclass(frozen=True)
+class _RuleSpec:
+    """Subset of a Prometheus alert rule the canary depends on."""
+
+    alert_name: str
+    severity: str
+    for_seconds: int
+    rate_window_seconds: int
+    labels: dict[str, str]
+
+
+def _load_rule_spec(alert_name: str, *, path: Path = RULE_FILE_PATH) -> _RuleSpec:
+    """Read ``audit_alerts.yml`` and return the named rule.
+
+    Raises ``RuntimeError`` if the file is missing, malformed, or does
+    not contain the requested alert with the fields the canary needs.
+    Surfacing these as import-time errors is deliberate: the canary
+    cannot do its job without a rule to mirror.
+    """
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Audit-alert canary cannot read its source-of-truth rule "
+            f"file at {path}: {exc}"
+        ) from exc
+
+    for group in (doc or {}).get("groups", []) or []:
+        for rule in group.get("rules", []) or []:
+            if rule.get("alert") != alert_name:
+                continue
+            labels = dict(rule.get("labels") or {})
+            severity = labels.get("severity")
+            for_raw = rule.get("for")
+            expr = rule.get("expr") or ""
+            if not severity or not for_raw or not expr:
+                raise RuntimeError(
+                    f"Rule {alert_name!r} in {path} is missing one of the "
+                    f"fields the canary needs (severity label, `for:`, "
+                    f"`expr:`)."
+                )
+            rate_match = _RATE_WINDOW_RE.search(expr)
+            if not rate_match:
+                raise RuntimeError(
+                    f"Rule {alert_name!r} expression has no `rate(...[N])` "
+                    f"window the canary can mirror: {expr!r}."
+                )
+            return _RuleSpec(
+                alert_name=alert_name,
+                severity=severity,
+                for_seconds=_parse_prom_duration(for_raw),
+                rate_window_seconds=_parse_prom_duration(rate_match.group(1)),
+                labels=labels,
+            )
+    raise RuntimeError(
+        f"Rule {alert_name!r} not found in {path}; the canary cannot "
+        f"verify an alert that does not exist. If the rule was renamed, "
+        f"update apps.common.tasks to mirror the new name."
+    )
+
+
 @dataclasses.dataclass(frozen=True)
 class _CanarySpec:
     """Parameterised canary configuration.
 
-    One instance per alert rule the canary covers. Keeping the knobs in
-    a dataclass (rather than module-level constants) lets us register a
-    second nightly task for the page rule without copy-pasting the
-    polling / reporting machinery and risking the two variants drifting
-    apart silently — which is exactly the failure mode this canary
-    exists to prevent for the alert rules themselves.
+    One instance per alert rule the canary covers. ``alert_name``,
+    ``severity``, ``for_seconds`` and ``rate_window_seconds`` are
+    mirrored from the Prometheus rule file at module load — see
+    ``_build_canary_spec`` — so any tuning of the rule automatically
+    flows through to the canary's deadlines, label expectations, and
+    emission duration. Only the values the rule file does NOT carry
+    (which action label to drive, how aggressively to emit, how much
+    safety margin to give the rate to climb past a numeric threshold)
+    live on the spec itself.
     """
 
     action: str
     entity_type: str
     alert_name: str
     severity: str
-    # How many failures to emit and how far apart. Sized to drive the
-    # alert's rule expression past its threshold for the duration of
-    # its ``for:`` clause, plus a small safety margin.
-    count: int
+    # Mirrored from the Prometheus rule. Drift here is exactly what
+    # ``test_audit_canary.RuleConformanceTests`` exists to catch.
+    for_seconds: int
+    rate_window_seconds: int
+    # Spacing between emitted failures. The number of failures is
+    # derived (see ``count``) so emission always lasts at least the
+    # rule's ``for:`` window plus its rate window plus a safety margin,
+    # even after the rule is retuned.
     interval_seconds: int
-    # Maximum time from the first failure to the alert appearing in
-    # Alertmanager. Anchored to the FIRST failure so emission time
-    # itself counts against the budget — see _run_canary for why.
-    appear_deadline_seconds: int
-    # Maximum time from the last failure to the alert resolving.
-    resolve_deadline_seconds: int
+    # Extra wall-clock budget on top of ``for + rate_window`` to absorb
+    # Prometheus' 30s evaluation cadence plus, for page-severity rules
+    # with a non-zero threshold, the time the rate needs to climb past
+    # that threshold before the ``for:`` countdown begins.
+    appear_safety_seconds: int
+    # Extra wall-clock budget on top of ``rate_window`` (the time the
+    # rate window needs to drain back to zero once emission stops)
+    # before declaring the alert "stuck firing".
+    resolve_safety_seconds: int
+    # Extra time on top of ``for + rate_window`` that emission should
+    # cover, so the threshold stays driven for the full ``for:`` plus
+    # a bit beyond — protects against off-by-one evaluation timing.
+    emission_safety_seconds: int = 2 * 60
+
+    @property
+    def count(self) -> int:
+        """Number of failures to emit.
+
+        Derived from the rule's ``for:`` and rate window so that
+        bumping ``for: 10m`` → ``for: 25m`` automatically grows the
+        emission, instead of the canary silently giving up halfway
+        through the new ``for:`` window.
+        """
+        needed = (
+            self.for_seconds
+            + self.rate_window_seconds
+            + self.emission_safety_seconds
+        )
+        return max(1, math.ceil(needed / self.interval_seconds))
+
+    @property
+    def appear_deadline_seconds(self) -> int:
+        """Wall-clock budget for the alert to appear in Alertmanager.
+
+        Anchored to the FIRST emitted failure (see ``_run_canary``).
+        """
+        return (
+            self.for_seconds
+            + self.rate_window_seconds
+            + self.appear_safety_seconds
+        )
+
+    @property
+    def resolve_deadline_seconds(self) -> int:
+        """Wall-clock budget for the alert to resolve after the last failure."""
+        return self.rate_window_seconds + self.resolve_safety_seconds
 
 
-# Public aliases for the warning canary's identifying labels. The test
-# suite (and any future external caller that needs to recognise "the"
-# canary alert without reaching into the private spec) imports these
-# directly, so they double as the public surface area of the warning
-# canary's configuration. Keep them in sync with _WARNING_CANARY below.
-CANARY_ALERT_NAME = "AuditRecordFailuresWarning"
-CANARY_ACTION = "canary.warning"
-CANARY_ENTITY_TYPE = "CanaryEntity"
-CANARY_SEVERITY = "warning"
+def _build_canary_spec(
+    *,
+    rule_alert_name: str,
+    action: str,
+    interval_seconds: int,
+    appear_safety_seconds: int,
+    resolve_safety_seconds: int,
+    entity_type: str = "CanaryEntity",
+) -> _CanarySpec:
+    rule = _load_rule_spec(rule_alert_name)
+    return _CanarySpec(
+        action=action,
+        entity_type=entity_type,
+        alert_name=rule.alert_name,
+        severity=rule.severity,
+        for_seconds=rule.for_seconds,
+        rate_window_seconds=rule.rate_window_seconds,
+        interval_seconds=interval_seconds,
+        appear_safety_seconds=appear_safety_seconds,
+        resolve_safety_seconds=resolve_safety_seconds,
+    )
 
 
-# Warning rule is rate(...[5m]) > 0 for 10m. 24 failures * 30s interval
-# = ~12 min of sustained pressure, which clears the 5m rate window + 10m
-# `for:` with a small safety margin. Mirrors the README "Fire drill"
-# warning-variant invocation.
-#
-# Appear deadline: 5m rate window + 10m `for:` + 30s evaluation jitter.
-# Resolve deadline: 5m rate window draining + evaluation jitter.
-_WARNING_CANARY = _CanarySpec(
-    action=CANARY_ACTION,
-    entity_type=CANARY_ENTITY_TYPE,
-    alert_name=CANARY_ALERT_NAME,
-    severity=CANARY_SEVERITY,
-    count=24,
+# Warning rule: ``rate(...[5m]) > 0 for: 10m``. The threshold is zero,
+# so any single failure inside the rate window drives the expression
+# above the threshold immediately — the appear budget only needs to
+# cover ``for + rate_window + Prometheus' 30s evaluation jitter``.
+_WARNING_CANARY = _build_canary_spec(
+    rule_alert_name="AuditRecordFailuresWarning",
+    action="canary.warning",
     interval_seconds=30,
-    appear_deadline_seconds=15 * 60,
-    resolve_deadline_seconds=10 * 60,
+    appear_safety_seconds=30,
+    # 5 min on top of the rate window: matches the README runbook's
+    # "if it hasn't cleared in 10 min, escalate" guidance for the
+    # warning rule and leaves room for one missed evaluation tick.
+    resolve_safety_seconds=5 * 60,
 )
 
-# Page rule is rate(...[5m]) > 0.1 for 5m. 120 failures * 2s interval
-# = ~4 min of emission at 0.5/s, which holds the 5m rate window above
-# 0.1/s for the full `for: 5m` window plus margin. Mirrors the README
-# "Fire drill" page-variant invocation (``--count 120 --interval 2``).
-#
-# Appear deadline: rate has to climb past 0.1/s (~1 min of emission)
-# + 5m `for:` + 5m rate window settling + 30s evaluation jitter.
-# Budget 15 min to match the warning variant; the page rule's `for:`
-# is shorter so this leaves comfortable headroom without making a
-# real `for: 25m` regression slip past.
-#
-# Resolve deadline: 5m rate window draining once emission stops +
-# evaluation jitter. Same 10 min as the warning variant.
-_PAGE_CANARY = _CanarySpec(
+# Page rule: ``rate(...[5m]) > 0.1 for: 5m``. Unlike the warning, the
+# rate has to climb past a NON-zero threshold before the ``for:``
+# countdown starts. At the page canary's emission rate (0.5/s) the rate
+# window crosses 0.1/s after roughly one minute of emission, so the
+# appear budget needs an extra ~5 min of climb headroom on top of
+# ``for + rate_window``.
+_PAGE_CANARY = _build_canary_spec(
+    rule_alert_name="AuditRecordFailuresPage",
     action="canary.page",
-    entity_type="CanaryEntity",
-    alert_name="AuditRecordFailuresPage",
-    severity="page",
-    count=120,
     interval_seconds=2,
-    appear_deadline_seconds=15 * 60,
-    resolve_deadline_seconds=10 * 60,
+    appear_safety_seconds=5 * 60,
+    resolve_safety_seconds=5 * 60,
 )
+
+
+# Public aliases for the warning canary's labels. Tests assert on these
+# instead of repeating the literal strings, so a rename in the rule
+# file flows through one place.
+CANARY_ALERT_NAME = _WARNING_CANARY.alert_name
+CANARY_SEVERITY = _WARNING_CANARY.severity
+CANARY_ACTION = _WARNING_CANARY.action
+CANARY_ENTITY_TYPE = _WARNING_CANARY.entity_type
 
 
 def _alertmanager_base_url() -> str | None:

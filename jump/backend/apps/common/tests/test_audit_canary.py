@@ -22,6 +22,8 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase, override_settings
 
+import yaml
+
 from apps.common import tasks
 from apps.common.tasks import run_audit_alert_canary
 
@@ -318,3 +320,100 @@ class RunAuditAlertCanaryTests(SimpleTestCase):
         # land in the logs so the failure isn't completely silent.
         self.assertIn("did not appear", joined)
         self.assertIn("STAGING_DRILL_WEBHOOK_URL is unset", joined)
+
+
+class RuleConformanceTests(SimpleTestCase):
+    """Fail loudly if the Prometheus rule file and the canary disagree.
+
+    The canary's whole job is to prove the alert rule still fires the
+    way ops expects. If someone retunes the rule (renames the alert,
+    bumps ``for:``, swaps the rate window, drops the severity label)
+    without updating ``apps.common.tasks``, the canary would either
+    start failing for a cosmetic reason or — much worse — start
+    silently passing because it now polls for an alert that no longer
+    exists under that name. These tests cover that exact drift by
+    re-reading the rule file independently of the SUT and comparing
+    against the spec the canary mirrors.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        with tasks.RULE_FILE_PATH.open("r", encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh)
+        cls.rules_by_name = {
+            rule["alert"]: rule
+            for group in doc.get("groups", [])
+            for rule in group.get("rules", [])
+            if "alert" in rule
+        }
+
+    def _assert_spec_matches_rule(self, spec: tasks._CanarySpec) -> None:
+        self.assertIn(
+            spec.alert_name, self.rules_by_name,
+            f"Canary asserts on alert {spec.alert_name!r}, which is not in "
+            f"{tasks.RULE_FILE_PATH}. Did the rule get renamed?",
+        )
+        rule = self.rules_by_name[spec.alert_name]
+        rule_labels = rule.get("labels") or {}
+        self.assertEqual(
+            rule_labels.get("severity"), spec.severity,
+            f"Severity label drift for {spec.alert_name}: rule file says "
+            f"{rule_labels.get('severity')!r}, canary expects "
+            f"{spec.severity!r}.",
+        )
+        self.assertEqual(
+            tasks._parse_prom_duration(rule["for"]), spec.for_seconds,
+            f"`for:` drift for {spec.alert_name}: rule file says "
+            f"{rule['for']!r}, canary mirrors {spec.for_seconds}s.",
+        )
+        rate_match = tasks._RATE_WINDOW_RE.search(rule["expr"])
+        self.assertIsNotNone(
+            rate_match,
+            f"Rule {spec.alert_name} no longer has a parseable "
+            f"rate(...[window]) expression; canary cannot mirror it.",
+        )
+        self.assertEqual(
+            tasks._parse_prom_duration(rate_match.group(1)),
+            spec.rate_window_seconds,
+            f"Rate-window drift for {spec.alert_name}: rule file uses "
+            f"[{rate_match.group(1)}], canary mirrors "
+            f"{spec.rate_window_seconds}s.",
+        )
+
+    def test_warning_canary_matches_rule_file(self) -> None:
+        self._assert_spec_matches_rule(tasks._WARNING_CANARY)
+
+    def test_page_canary_matches_rule_file(self) -> None:
+        self._assert_spec_matches_rule(tasks._PAGE_CANARY)
+
+    def test_canary_covers_every_audit_rule(self) -> None:
+        # If a new alert is added to the rule file, someone needs to
+        # decide whether the canary should cover it too — fail here so
+        # that decision is conscious rather than accidental.
+        covered = {
+            tasks._WARNING_CANARY.alert_name,
+            tasks._PAGE_CANARY.alert_name,
+        }
+        self.assertEqual(
+            set(self.rules_by_name), covered,
+            f"Rule file alerts {set(self.rules_by_name)} do not match the "
+            f"alerts the canary covers {covered}. Add a canary spec (or "
+            f"update this test) for the new rule.",
+        )
+
+    def test_emission_outlasts_for_window(self) -> None:
+        # The canary needs to keep emitting failures for at least the
+        # rule's ``for:`` + rate window, otherwise the rate drops back
+        # below threshold before the ``for:`` countdown completes and
+        # the alert never fires — a silent canary regression.
+        for spec in (tasks._WARNING_CANARY, tasks._PAGE_CANARY):
+            with self.subTest(alert=spec.alert_name):
+                emission_seconds = spec.count * spec.interval_seconds
+                required = spec.for_seconds + spec.rate_window_seconds
+                self.assertGreaterEqual(
+                    emission_seconds, required,
+                    f"{spec.alert_name}: emission lasts {emission_seconds}s "
+                    f"but rule needs sustained pressure for at least "
+                    f"{required}s (for + rate window).",
+                )

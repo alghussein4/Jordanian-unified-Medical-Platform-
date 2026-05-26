@@ -12,6 +12,7 @@ anthropic==0.97.0
 gunicorn==21.2.0
 whitenoise==6.7.0
 prometheus-client==0.20.0
+PyYAML==6.0.3
 # OCR + RAG feature
 pytesseract==0.3.13
 pgvector==0.3.6
