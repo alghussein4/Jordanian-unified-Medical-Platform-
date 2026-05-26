@@ -114,3 +114,19 @@ A spike isolated to a single `(action, entity_type)` pair usually
 points at a schema or serializer regression for that entity. A spike
 across all labels usually points at the database (connection pool,
 failover, disk full).
+
+## Wired-up monitoring
+
+The scrape job, alert rules, and dashboard panel that implement the
+guidance above live in `jump/backend/ops/`:
+
+- `ops/prometheus/scrape.yml` — Prometheus scrape job for
+  `/api/v1/metrics`.
+- `ops/prometheus/audit_alerts.yml` — `AuditRecordFailuresWarning`
+  and `AuditRecordFailuresPage` rules, broken down by `action` and
+  `entity_type`.
+- `ops/grafana/audit_trail_dashboard.json` — Grafana dashboard with
+  the `rate(audit_record_failures_total[5m])` panel on-call uses to
+  confirm "normal = flat zero" at a glance.
+
+See `ops/README.md` for how to load each file into the ops cluster.

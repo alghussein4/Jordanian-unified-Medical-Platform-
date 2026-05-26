@@ -1,0 +1,34 @@
+groups:
+  - name: jump-audit-trail
+    interval: 30s
+    rules:
+      - alert: AuditRecordFailuresWarning
+        expr: sum by (action, entity_type) (rate(audit_record_failures_total{service="jump-backend"}[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+          service: jump-backend
+          component: audit-trail
+        annotations:
+          summary: "Audit-trail writes are failing ({{ $labels.action }}/{{ $labels.entity_type }})"
+          description: |
+            audit_record_failures_total has been increasing for 10 minutes on
+            action={{ $labels.action }}, entity_type={{ $labels.entity_type }}.
+            User-facing writes are still succeeding but audit rows are being
+            dropped silently. See jump/backend/apps/common/AUDIT_METRICS.md.
+          runbook: https://github.com/REPLACE_ME/runbooks/audit-trail-failures.md
+
+      - alert: AuditRecordFailuresPage
+        expr: sum by (action, entity_type) (rate(audit_record_failures_total{service="jump-backend"}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: page
+          service: jump-backend
+          component: audit-trail
+        annotations:
+          summary: "Audit-trail writes failing fast ({{ $labels.action }}/{{ $labels.entity_type }})"
+          description: |
+            More than ~30 audit rows dropped in the last 5 minutes for
+            action={{ $labels.action }}, entity_type={{ $labels.entity_type }}.
+            Hospital-grade audit requires loud failure here. Page on-call.
+          runbook: https://github.com/REPLACE_ME/runbooks/audit-trail-failures.md
