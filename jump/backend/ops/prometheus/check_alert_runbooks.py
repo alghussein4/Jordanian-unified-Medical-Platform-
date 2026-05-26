@@ -15,6 +15,9 @@ top-level ``groups:`` key) under ``jump/backend/ops/prometheus/`` and,
 for each alert rule, asserts that:
 
 * the ``runbook`` annotation is present and non-empty,
+* it is an ``https://`` URL (``http://`` and other schemes are
+  rejected — on-call follows the link from a page, so require https
+  so the link resolves outside the office network),
 * it does not contain a placeholder marker (``REPLACE_ME`` / ``TODO`` /
   ``FIXME`` / ``XXX``), and
 * if it points at a path inside this repo
@@ -123,7 +126,16 @@ def check(directory: Path = PROM_DIR) -> list[str]:
                 errors.append(
                     f"{rel}: alert {alertname!r} has a non-string "
                     f"'runbook' annotation ({type(runbook).__name__}). "
-                    f"Expected a URL or repo path string."
+                    f"Expected an https:// URL."
+                )
+                continue
+            if not runbook.strip().lower().startswith("https://"):
+                errors.append(
+                    f"{rel}: alert {alertname!r} has 'runbook' URL "
+                    f"{runbook!r}, which is not an https:// URL. "
+                    f"On-call follows this link from a page; require "
+                    f"https so the link resolves outside the office "
+                    f"network."
                 )
                 continue
             if PLACEHOLDER_PATTERN.search(runbook):
