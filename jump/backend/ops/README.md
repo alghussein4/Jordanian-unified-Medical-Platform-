@@ -141,13 +141,15 @@ production — it drops audit rows by design.
 The quarterly drill catches routing, dashboard, resolve behaviour,
 and human muscle memory. It does **not** catch silent threshold
 drift — e.g. someone bumps `> 0` to `> 0.5` in a refactor and the
-warning rule never fires again. To close that gap without waiting up
-to a quarter, run a nightly canary in **staging only** that drives
-the warning threshold and asserts the alert fires within the
-documented window.
+warning rule never fires again, or someone bumps the page rule's
+`for: 5m` to `for: 25m` and the on-call alert silently stops
+catching fast-burn audit failures. To close that gap without waiting
+up to a quarter, run two nightly canaries in **staging only** that
+drive each threshold and assert the corresponding alert fires within
+the documented window.
 
-The canary is a Celery Beat entry (staging settings only — never
-register it in prod settings, the command drops audit rows):
+The canaries are Celery Beat entries (staging settings only — never
+register them in prod settings, the command drops audit rows):
 
 ```python
 # jump/settings_staging.py
@@ -161,13 +163,23 @@ CELERY_BEAT_SCHEDULE = {
         # avoid colliding with other scheduled jobs.
         "schedule": crontab(hour=3, minute=17),
     },
+    "audit-alert-page-canary": {
+        "task": "apps.common.tasks.run_audit_alert_page_canary",
+        # 04:17 nightly — staggered an hour after the warning
+        # canary so the two runs don't overlap their emission /
+        # poll windows.
+        "schedule": crontab(hour=4, minute=17),
+    },
 }
 ```
 
-The task wraps `force_audit_failure` with the warning-variant
-arguments and then polls the Alertmanager API for an active
-`AuditRecordFailuresWarning` alert with
-`action="canary.warning"`. Pass criteria:
+### Warning canary — `run_audit_alert_canary`
+
+Wraps `force_audit_failure` with the warning-variant arguments
+(`--count 24 --interval 30`, mirroring the fire-drill procedure)
+and then polls the Alertmanager API for an active
+`AuditRecordFailuresWarning` alert with `action="canary.warning"`.
+Pass criteria:
 
 - Alert appears in Alertmanager within **15 minutes** of the first
   failure (5m rate window + 10m `for:`, plus 0–30s evaluation
@@ -177,16 +189,67 @@ arguments and then polls the Alertmanager API for an active
 - Alert resolves within **10 minutes** of the last failure (5m rate
   window draining + evaluation jitter).
 
-If any assertion fails the task pages the on-call drill channel
-(not the real pager — this is staging) with the failing assertion
-and a link to the staging Alertmanager. A canary failure is a
-"run the full drill before the next prod deploy of alert config"
-trigger, and the page is logged as a `canary failure follow-up`
-entry in [`drill_log.md`](./drill_log.md).
+### Page canary — `run_audit_alert_page_canary`
 
-Use `action="canary.warning"` / `entity_type="CanaryEntity"` (not
-the `drill.*` labels) so canary noise is trivially filterable out of
-the dashboard and the drill log.
+The page rule (`rate > 0.1` for 5m, `severity="page"`) is the alert
+ops most needs to trust, and it has the same silent threshold-drift
+risk as the warning rule. The page canary wraps `force_audit_failure`
+with the page-variant arguments (`--count 120 --interval 2`,
+mirroring the fire-drill procedure) and polls for an active
+`AuditRecordFailuresPage` alert with `action="canary.page"`. Pass
+criteria:
+
+- Alert appears in Alertmanager within **15 minutes** of the first
+  failure (rate climbs past 0.1/s within ~1 min + 5m `for:` + rate
+  window settling + evaluation jitter; budgeted to match the warning
+  canary so a real `for: 25m` regression cannot slip past).
+- Alert payload labels include `action="canary.page"`,
+  `entity_type="CanaryEntity"`, `severity="page"`.
+- Alert resolves within **10 minutes** of the last failure.
+
+### Routing verification — required before enabling the page canary
+
+The page canary deliberately drives a `severity="page"` alert, which
+in prod routes to the real on-call rotation. **Before** the
+`audit-alert-page-canary` Beat entry goes live on any staging
+Alertmanager, verify routing for `action="canary.page"` lands in the
+drill channel and **NOT** the real pager:
+
+1. In the staging Alertmanager UI, use
+   **Status → Routing tree → "test matching tree"** and submit the
+   labels the canary will emit:
+   `alertname=AuditRecordFailuresPage`, `severity=page`,
+   `action=canary.page`, `entity_type=CanaryEntity`,
+   `service=jump-backend`, `component=audit-trail`. Confirm the
+   matched receiver is the drill-channel webhook, not the on-call
+   pager integration. If staging shares routing config with prod,
+   add a route that matches `action=~"canary\\..*"` and points at
+   the drill receiver above any `severity=page` → pager route.
+2. Trigger the canary once manually before enabling the Beat entry
+   (`celery -A jump call apps.common.tasks.run_audit_alert_page_canary`
+   from a staging shell) and watch the drill channel for the alert
+   firing + resolving. If the real pager fires, **stop** — the
+   routing fix above is incomplete; remove the page Beat entry until
+   it lands only in the drill channel.
+3. Log the verification (date, who ran it, matched receiver name) in
+   [`drill_log.md`](./drill_log.md) under a
+   `page-canary routing verified` entry, then enable the Beat
+   entry. Re-verify after any staging Alertmanager route change.
+
+### Failure handling (both canaries)
+
+If any assertion fails the task posts to the on-call drill channel
+webhook (not the real pager — this is staging) with the failing
+assertion and a link to the staging Alertmanager. A canary failure
+is a "run the full drill before the next prod deploy of alert
+config" trigger, and the post is logged as a
+`canary failure follow-up` entry in
+[`drill_log.md`](./drill_log.md).
+
+Use `action="canary.warning"` / `action="canary.page"` with
+`entity_type="CanaryEntity"` (not the `drill.*` labels) so canary
+noise is trivially filterable out of the dashboard and the drill
+log.
 
 ### Silencing the canary for planned staging Alertmanager downtime
 
