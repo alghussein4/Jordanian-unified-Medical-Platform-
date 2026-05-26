@@ -1,13 +1,14 @@
 import hmac
+import os
 
 from django.conf import settings
 from django.http import HttpResponse
 from django.views import View
+from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, CollectorRegistry, generate_latest, multiprocess
 from rest_framework import generics
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 
-from .metrics import registry
 from .models import AuditEntry
 from .serializers import AuditEntrySerializer
 
@@ -40,7 +41,14 @@ def _has_valid_token(request) -> bool:
 
 
 class MetricsView(View):
-    """Expose in-process counters in Prometheus text format.
+    """Expose counters in Prometheus text format, aggregated across workers.
+
+    When ``PROMETHEUS_MULTIPROC_DIR`` is set (the production gunicorn
+    setup, configured in Django settings), we build a fresh registry per
+    scrape and let ``MultiProcessCollector`` fold every worker's shard
+    files into one fleet-wide total. Without that env var (e.g. running
+    ``manage.py`` ad hoc) we fall back to the process-local default
+    registry.
 
     Access model:
       * Loopback (127.0.0.1 / ::1) is always allowed — covers same-host
@@ -63,8 +71,13 @@ class MetricsView(View):
             # 404 rather than 401 so a public scanner can't even confirm
             # the endpoint exists.
             return HttpResponse(status=404)
-        body = registry.render_prometheus()
-        return HttpResponse(body, content_type="text/plain; version=0.0.4; charset=utf-8")
+        if os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
+            registry = CollectorRegistry()
+            multiprocess.MultiProcessCollector(registry)
+        else:
+            registry = REGISTRY
+        body = generate_latest(registry)
+        return HttpResponse(body, content_type=CONTENT_TYPE_LATEST)
 
 HISTORY_ALLOWED_ROLES = {"MOH", "DOCTOR", "HOSPITAL_COORDINATOR"}
 

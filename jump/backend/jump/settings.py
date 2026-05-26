@@ -1,11 +1,40 @@
 """Django settings for the JUMP backend."""
 
+import glob
 import os
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# ── Prometheus multiprocess directory ─────────────────────────────────────
+# With multiple gunicorn workers, each worker writes counter shard files
+# into this directory; ``MultiProcessCollector`` folds them into one
+# fleet-wide total at scrape time (see apps/common/views.py).
+#
+# Must be set BEFORE prometheus_client is imported anywhere. We set a
+# default here so management commands ("manage.py shell", tests, etc.)
+# also get a coherent dir. Gunicorn's master process re-wipes this dir
+# via its pre-fork hook (see jump/gunicorn.conf.py); on a single
+# management invocation we wipe it inline below so stale files from a
+# previous run never inflate counters.
+_PROM_DIR = os.environ.setdefault(
+    "PROMETHEUS_MULTIPROC_DIR",
+    str(BASE_DIR / ".prometheus_multiproc"),
+)
+try:
+    os.makedirs(_PROM_DIR, exist_ok=True)
+    if os.environ.get("PROMETHEUS_MULTIPROC_WIPE_ON_IMPORT", "true").lower() == "true":
+        for _f in glob.glob(os.path.join(_PROM_DIR, "*.db")):
+            try:
+                os.unlink(_f)
+            except OSError:
+                pass
+except OSError:
+    # Read-only filesystem or similar — fall back to in-process mode by
+    # unsetting the env var so MetricsView uses the default registry.
+    os.environ.pop("PROMETHEUS_MULTIPROC_DIR", None)
 
 DEBUG = os.environ.get("DJANGO_DEBUG", "false").lower() == "true"
 

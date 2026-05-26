@@ -3,22 +3,38 @@
 The audit trail in `apps/common/audit.py` is best-effort: a failure to
 write an `AuditEntry` is logged but never raised to the caller. To make
 sure ops notices when audit writes start dropping, every caught
-exception in `record()` increments a process-local counter.
+exception in `record()` increments a Prometheus counter.
 
 ## Counter
 
 - **Name:** `audit_record_failures_total`
-- **Type:** Prometheus counter (monotonic, per-process)
+- **Type:** Prometheus counter (monotonic, aggregated across workers)
 - **Labels:** `action`, `entity_type`
-- **Source:** `apps/common/metrics.py`
+- **Source:** `apps/common/metrics.py` (built on `prometheus_client`)
 - **Incremented at:** the `except Exception` branch of `apps.common.audit.record()`
 
 ## Scrape endpoint
 
 `GET /api/v1/metrics` returns all registered counters in Prometheus
-text exposition format. Values are per gunicorn worker, so a
-Prometheus scrape will land on one worker at a time; alert on `rate()`
-across the fleet rather than absolute values from any single worker.
+text exposition format. Counter values are aggregated across every
+gunicorn worker on the host via `prometheus_client`'s multiprocess
+mode, so a single scrape returns the fleet-wide total and you can
+alert on absolute values, not just per-worker rates. The setup that
+makes this work:
+
+- `PROMETHEUS_MULTIPROC_DIR` is set in `jump/settings.py` (default
+  `<BASE_DIR>/.prometheus_multiproc`). Workers write per-process shard
+  files there; `MetricsView` folds them with `MultiProcessCollector`
+  at scrape time.
+- `jump/gunicorn.conf.py` wipes that directory in the master before
+  forking (so a previous boot's shards never bleed in) and calls
+  `multiprocess.mark_process_dead(pid)` on every `child_exit` so a
+  restarted worker's gauges don't double-count. Counters survive a
+  worker exit, which is the behaviour we want for an audit trail.
+
+Counter values reset to zero only when the entire gunicorn master is
+restarted (deploy, host reboot). They do NOT reset when an individual
+worker is recycled.
 
 ### Access control
 
@@ -73,8 +89,12 @@ Example output:
 ```
 # HELP audit_record_failures_total Number of audit-trail writes that raised an exception in apps.common.audit.record().
 # TYPE audit_record_failures_total counter
-audit_record_failures_total{action="note.create",entity_type="ClinicalNote"} 3
+audit_record_failures_total{action="note.create",entity_type="ClinicalNote"} 3.0
 ```
+
+Counter values reset to zero when the entire gunicorn master is
+restarted (deploy, host reboot). They do NOT reset when an individual
+worker is recycled.
 
 ## What "normal" looks like
 

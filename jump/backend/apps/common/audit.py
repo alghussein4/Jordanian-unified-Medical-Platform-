@@ -31,9 +31,9 @@ def record(request, action: str, entity_type: str, entity_id, *, before=None, af
         )
     except Exception:
         try:
-            audit_record_failures_total.inc(
-                labels={"action": action, "entity_type": entity_type},
-            )
+            audit_record_failures_total.labels(
+                action=action, entity_type=entity_type,
+            ).inc()
         except Exception:
             # Never let metrics bookkeeping mask the original failure.
             logger.exception("Failed to increment audit_record_failures_total")
