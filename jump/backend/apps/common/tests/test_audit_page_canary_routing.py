@@ -22,7 +22,9 @@ from django.test import SimpleTestCase, override_settings
 from apps.common import alertmanager_routing, tasks
 from apps.common.alertmanager_routing import (
     PAGE_CANARY_ALERT_LABELS,
+    Dispatch,
     check_page_canary_routing,
+    resolve_dispatch,
     resolve_receivers,
 )
 
@@ -128,9 +130,30 @@ class AlertmanagerRoutingSimulatorTests(SimpleTestCase):
         receivers = resolve_receivers(config, PAGE_CANARY_ALERT_LABELS)
         self.assertIn("oncall-pager", receivers)
         self.assertIn("drill-channel", receivers)
-        ok, _, detail = check_page_canary_routing(config, "drill-channel")
+        ok, dispatches, detail = check_page_canary_routing(config, "drill-channel")
         self.assertFalse(ok)
         self.assertIn("oncall-pager", detail)
+        # Both matched paths must be surfaced in the detail string so
+        # the worker log line (which logs detail verbatim) is enough
+        # to locate BOTH offending routes — fixing only the carve-out
+        # would still leave the continue=true pager route paging.
+        rendered = [d.render_path() for d in dispatches]
+        self.assertTrue(
+            any(
+                "routes[0]" in p and "receiver=oncall-pager" in p
+                for p in rendered
+            ),
+            rendered,
+        )
+        self.assertTrue(
+            any(
+                "routes[1]" in p and "receiver=drill-channel" in p
+                for p in rendered
+            ),
+            rendered,
+        )
+        for p in rendered:
+            self.assertIn(p, detail)
 
     def test_nested_routes_inherit_receiver(self):
         """A child route without its own receiver inherits the parent's
@@ -226,20 +249,28 @@ class AlertmanagerRoutingSimulatorTests(SimpleTestCase):
 
 class CheckPageCanaryRoutingHelperTests(SimpleTestCase):
     def test_ok_when_only_drill_receiver_matches(self):
-        ok, receivers, detail = check_page_canary_routing(
+        ok, dispatches, detail = check_page_canary_routing(
             _config_with_carve_out(), "drill-channel"
         )
         self.assertTrue(ok)
-        self.assertEqual(receivers, ["drill-channel"])
+        self.assertEqual([d.receiver for d in dispatches], ["drill-channel"])
         self.assertEqual(detail, "")
 
     def test_fails_when_pager_would_receive_canary(self):
-        ok, receivers, detail = check_page_canary_routing(
+        ok, dispatches, detail = check_page_canary_routing(
             _config_without_carve_out(), "drill-channel"
         )
         self.assertFalse(ok)
-        self.assertEqual(receivers, ["oncall-pager"])
+        self.assertEqual([d.receiver for d in dispatches], ["oncall-pager"])
         self.assertIn("04:17", detail)
+        # The detail must surface the matched-route path so on-call
+        # can jump straight to the offending route in the staging
+        # Alertmanager config without re-bisecting it by hand.
+        self.assertEqual(len(dispatches), 1)
+        rendered = dispatches[0].render_path()
+        self.assertIn("routes[0]", rendered)
+        self.assertIn("receiver=oncall-pager", rendered)
+        self.assertIn(rendered, detail)
 
     def test_fails_when_drill_receiver_name_changed(self):
         # Same config, but the drill receiver was renamed and the env
@@ -249,6 +280,131 @@ class CheckPageCanaryRoutingHelperTests(SimpleTestCase):
         )
         self.assertFalse(ok)
         self.assertIn("drill-channel", detail)
+
+
+class MatchedRoutePathTests(SimpleTestCase):
+    """The matched-route path output is what lets on-call jump
+    straight to the offending route in the staging Alertmanager
+    config without re-running the UI's "test matching tree" tool.
+    These tests pin the path shape for each of the regressions the
+    receiver-level tests above already cover."""
+
+    def test_dropped_carve_out_path_points_to_pager_route(self):
+        dispatches = resolve_dispatch(
+            _config_without_carve_out(), PAGE_CANARY_ALERT_LABELS
+        )
+        self.assertEqual(len(dispatches), 1)
+        path = dispatches[0].render_path()
+        # Root step, then the only child (index 0) carrying the
+        # severity="page" matcher, ending at the pager receiver.
+        self.assertEqual(
+            path,
+            'route → routes[0] (severity="page") → receiver=oncall-pager',
+        )
+
+    def test_reordered_carve_out_path_points_to_pager_route(self):
+        """A carve-out placed AFTER the pager route never matches; the
+        rendered path must point at the pager route (routes[0]), not
+        at the still-present but unreachable drill carve-out."""
+        config = {
+            "route": {
+                "receiver": "default",
+                "routes": [
+                    {
+                        "match": {"severity": "page"},
+                        "receiver": "oncall-pager",
+                    },
+                    {
+                        "matchers": ['action=~"canary\\..*"'],
+                        "receiver": "drill-channel",
+                    },
+                ],
+            }
+        }
+        dispatches = resolve_dispatch(config, PAGE_CANARY_ALERT_LABELS)
+        self.assertEqual(len(dispatches), 1)
+        path = dispatches[0].render_path()
+        self.assertEqual(
+            path,
+            'route → routes[0] (severity="page") → receiver=oncall-pager',
+        )
+
+    def test_continue_true_returns_both_paths_in_dispatch_order(self):
+        """A continue=true pager route followed by a matching canary
+        carve-out yields two dispatches; both paths must be returned
+        in dispatch order so on-call sees BOTH routes that need
+        editing, not just the first."""
+        config = {
+            "route": {
+                "receiver": "default",
+                "routes": [
+                    {
+                        "match": {"severity": "page"},
+                        "receiver": "oncall-pager",
+                        "continue": True,
+                    },
+                    {
+                        "matchers": ['action=~"canary\\..*"'],
+                        "receiver": "drill-channel",
+                    },
+                ],
+            }
+        }
+        dispatches = resolve_dispatch(config, PAGE_CANARY_ALERT_LABELS)
+        self.assertEqual(
+            [d.render_path() for d in dispatches],
+            [
+                'route → routes[0] (severity="page") → receiver=oncall-pager',
+                'route → routes[1] (action=~"canary\\..*") → receiver=drill-channel',
+            ],
+        )
+
+    def test_path_includes_nested_route_indices(self):
+        """When the matching route lives under a parent route, the
+        rendered path must include every intermediate node so on-call
+        can navigate the nested structure — not just the leaf."""
+        config = {
+            "route": {
+                "receiver": "default",
+                "routes": [
+                    {
+                        "match": {"service": "jump-backend"},
+                        "receiver": "jump-team",
+                        "routes": [
+                            {
+                                "matchers": ['action=~"canary\\..*"'],
+                                "receiver": "drill-channel",
+                            },
+                        ],
+                    },
+                ],
+            }
+        }
+        dispatches = resolve_dispatch(config, PAGE_CANARY_ALERT_LABELS)
+        self.assertEqual(len(dispatches), 1)
+        self.assertEqual(
+            dispatches[0].render_path(),
+            (
+                'route → routes[0] (service="jump-backend") → '
+                'routes[0] (action=~"canary\\..*") → receiver=drill-channel'
+            ),
+        )
+
+    def test_dispatch_carries_typed_path_not_just_string(self):
+        """``Dispatch.path`` must be a structured tuple of
+        ``MatchedRouteStep``s, not just a pre-rendered string —
+        callers that want to render the path differently (or log
+        individual indices) need access to the underlying data."""
+        dispatches = resolve_dispatch(
+            _config_without_carve_out(), PAGE_CANARY_ALERT_LABELS
+        )
+        d = dispatches[0]
+        self.assertIsInstance(d, Dispatch)
+        self.assertEqual(d.path[0].index, None)
+        self.assertEqual(d.path[0].receiver, "default")
+        self.assertEqual(d.path[1].index, 0)
+        self.assertEqual(d.path[1].matchers, ('severity="page"',))
+        self.assertEqual(d.path[1].receiver, "oncall-pager")
 
 
 class CheckAuditPageCanaryRoutingTaskTests(SimpleTestCase):
@@ -316,6 +472,15 @@ class CheckAuditPageCanaryRoutingTaskTests(SimpleTestCase):
         message = post.call_args.args[1]
         self.assertIn("oncall-pager", message)
         self.assertIn("04:17", message)
+        # The drill-channel message must include the matched-route
+        # path so on-call can open the offending route in the staging
+        # Alertmanager config without re-running the UI's "test
+        # matching tree" bisector.
+        self.assertIn("Matched route(s):", message)
+        self.assertIn(
+            'route → routes[0] (severity="page") → receiver=oncall-pager',
+            message,
+        )
 
     @override_settings(
         STAGING_ALERTMANAGER_URL="https://am.staging.example.com",

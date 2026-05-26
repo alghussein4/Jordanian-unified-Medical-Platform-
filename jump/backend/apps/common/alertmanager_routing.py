@@ -127,14 +127,92 @@ def _matchers_for_route(route: Mapping[str, Any]) -> list[_Matcher]:
     return out
 
 
+def _render_route_matchers(route: Mapping[str, Any]) -> tuple[str, ...]:
+    """Render every matcher on a single route as canonical strings.
+
+    Used to build the matched-route path surfaced in the drill-channel
+    failure message and the worker log line — on-call needs to see
+    *which* matchers on each step were satisfied so they can jump
+    straight to the offending route in the staging Alertmanager
+    config instead of bisecting it by hand at 02:17 UTC. ``match``
+    and ``match_re`` are normalised into the modern matcher-string
+    form (``name="value"`` / ``name=~"value"``) so a path reads the
+    same regardless of which legacy form the config happens to use.
+    """
+    out: list[str] = []
+    for name, value in (route.get("match") or {}).items():
+        out.append(f'{name}="{value}"')
+    for name, value in (route.get("match_re") or {}).items():
+        out.append(f'{name}=~"{value}"')
+    for raw in route.get("matchers") or []:
+        out.append(str(raw))
+    return tuple(out)
+
+
 def _route_matches(route: Mapping[str, Any], labels: Mapping[str, str]) -> bool:
     return all(m.matches(labels) for m in _matchers_for_route(route))
+
+
+@dataclasses.dataclass(frozen=True)
+class MatchedRouteStep:
+    """One node on the path the route-tree walk took to a receiver.
+
+    ``index`` is the position of this route in its parent's ``routes``
+    list, or ``None`` for the top-level route. ``matchers`` is the
+    canonical-form matcher strings on this route (empty tuple for the
+    root, which has no matchers). ``receiver`` is the *effective*
+    receiver at this step — the route's own ``receiver`` if set,
+    otherwise the receiver inherited from the parent.
+    """
+
+    index: int | None
+    matchers: tuple[str, ...]
+    receiver: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Dispatch:
+    """A single receiver Alertmanager would dispatch to, plus the path
+    the route-tree walk took to reach it.
+
+    ``path`` always starts with the root step and ends with the step
+    whose ``receiver`` matches ``receiver``. Rendered via
+    ``render_path()`` for the drill-channel message and the worker log
+    line so on-call can open the offending route in the staging
+    Alertmanager config directly instead of re-running the UI's
+    "test matching tree" bisector.
+    """
+
+    receiver: str
+    path: tuple[MatchedRouteStep, ...]
+
+    def render_path(self) -> str:
+        parts: list[str] = []
+        for step in self.path:
+            head = "route" if step.index is None else f"routes[{step.index}]"
+            if step.matchers:
+                head += f" ({', '.join(step.matchers)})"
+            parts.append(head)
+        parts.append(f"receiver={self.receiver}")
+        return " → ".join(parts)
 
 
 def resolve_receivers(
     config: Mapping[str, Any], labels: Mapping[str, str]
 ) -> list[str]:
     """Return the receivers Alertmanager would dispatch ``labels`` to.
+
+    Thin wrapper over :func:`resolve_dispatch` that drops the matched
+    paths. See that function's docstring for the dispatch-ordering
+    contract (which also applies here).
+    """
+    return [d.receiver for d in resolve_dispatch(config, labels)]
+
+
+def resolve_dispatch(
+    config: Mapping[str, Any], labels: Mapping[str, str]
+) -> list[Dispatch]:
+    """Return the dispatches Alertmanager would produce for ``labels``.
 
     ``config`` is a parsed Alertmanager config (top-level keys
     ``route``, ``receivers``, etc., as produced by
@@ -148,42 +226,73 @@ def resolve_receivers(
     as a dispatch target — a ``continue: true`` route that hands the
     canary off to the drill channel does NOT help if a later sibling
     still forwards it to the real pager.
+
+    Each :class:`Dispatch` carries the matched-route ``path`` from the
+    root down to the step that produced its ``receiver``, so callers
+    can surface *which* route in the config was responsible instead
+    of just reporting the resolved receiver name.
     """
     root = config.get("route")
     if not root:
         raise ValueError(
             "Alertmanager config has no top-level 'route' block; cannot resolve receivers."
         )
-    return _dispatch(root, labels, inherited_receiver=None)
+    own_receiver = root.get("receiver")
+    if not own_receiver:
+        # Top-level route is required by Alertmanager to set a receiver;
+        # a config without one is malformed and we should not silently
+        # paper over it.
+        raise ValueError(
+            "Alertmanager top-level route has no receiver; config is malformed."
+        )
+    root_step = MatchedRouteStep(
+        index=None,
+        matchers=_render_route_matchers(root),
+        receiver=own_receiver,
+    )
+    return _dispatch(root, labels, inherited_receiver=None, prefix=(root_step,))
 
 
 def _dispatch(
     route: Mapping[str, Any],
     labels: Mapping[str, str],
     inherited_receiver: str | None,
-) -> list[str]:
+    prefix: tuple[MatchedRouteStep, ...],
+) -> list[Dispatch]:
     own_receiver = route.get("receiver") or inherited_receiver
     if own_receiver is None:
-        # Top-level route is required by Alertmanager to set a receiver;
-        # a config without one is malformed and we should not silently
-        # paper over it.
+        # A non-root route with no receiver and no inherited one is
+        # malformed; fail loudly rather than silently papering over it.
         raise ValueError(
             "Alertmanager route has no receiver and no inherited receiver; "
             "config is malformed."
         )
 
-    matched: list[str] = []
-    for child in route.get("routes") or []:
+    matched: list[Dispatch] = []
+    for idx, child in enumerate(route.get("routes") or []):
         if not _route_matches(child, labels):
             continue
-        matched.extend(_dispatch(child, labels, inherited_receiver=own_receiver))
+        child_receiver = child.get("receiver") or own_receiver
+        child_step = MatchedRouteStep(
+            index=idx,
+            matchers=_render_route_matchers(child),
+            receiver=child_receiver,
+        )
+        matched.extend(
+            _dispatch(
+                child,
+                labels,
+                inherited_receiver=own_receiver,
+                prefix=prefix + (child_step,),
+            )
+        )
         if not bool(child.get("continue", False)):
             return matched
 
     if matched:
         return matched
     # No child matched — this route itself is the dispatch target.
-    return [own_receiver]
+    return [Dispatch(receiver=own_receiver, path=prefix)]
 
 
 # ── Canary-specific helpers ──────────────────────────────────────────────
@@ -206,36 +315,46 @@ PAGE_CANARY_ALERT_LABELS: dict[str, str] = {
 
 def check_page_canary_routing(
     config: Mapping[str, Any], expected_receiver: str
-) -> tuple[bool, list[str], str]:
+) -> tuple[bool, list[Dispatch], str]:
     """Resolve the page canary's routing against ``config``.
 
-    Returns ``(ok, receivers, detail)``:
+    Returns ``(ok, dispatches, detail)``:
 
     - ``ok`` is True iff every dispatched receiver equals
       ``expected_receiver``. A single stray pager-receiver forwarded
       via ``continue: true`` is a failure even if the drill receiver
       is also in the list — Alertmanager would still page on-call.
-    - ``receivers`` is the dispatch-order list from ``resolve_receivers``.
+    - ``dispatches`` is the dispatch-order list from
+      :func:`resolve_dispatch`. Each entry carries both the resolved
+      receiver and the matched-route path so callers can surface
+      *which* route in the config was responsible without re-walking
+      the tree themselves.
     - ``detail`` is a human-readable explanation of what went wrong
       (empty string when ``ok`` is True), suitable for posting to the
-      drill channel.
+      drill channel. When ``ok`` is False the detail includes the
+      rendered matched-route path(s) so the worker log line (which
+      logs ``detail`` verbatim) is sufficient to locate the offending
+      route without opening Alertmanager's UI.
     """
-    receivers = resolve_receivers(config, PAGE_CANARY_ALERT_LABELS)
-    bad = [r for r in receivers if r != expected_receiver]
-    if not bad and receivers:
-        return True, receivers, ""
-    if not receivers:
+    dispatches = resolve_dispatch(config, PAGE_CANARY_ALERT_LABELS)
+    receiver_names = [d.receiver for d in dispatches]
+    bad = [r for r in receiver_names if r != expected_receiver]
+    if not bad and dispatches:
+        return True, dispatches, ""
+    if not dispatches:
         return (
             False,
-            receivers,
+            dispatches,
             "Alertmanager routing resolved to no receivers for the page "
             "canary labels — config is malformed.",
         )
+    rendered_paths = "; ".join(d.render_path() for d in dispatches)
     return (
         False,
-        receivers,
+        dispatches,
         f"Alertmanager would dispatch the page canary to "
-        f"{receivers!r} but expected only {expected_receiver!r}. "
+        f"{receiver_names!r} but expected only {expected_receiver!r}. "
+        f"Matched route(s): {rendered_paths}. "
         f"The action=~\"canary\\..*\" carve-out has likely been dropped "
         f"or reordered; the canary will page the real on-call rotation "
         f"at 04:17 UTC if this is not fixed.",
@@ -243,7 +362,10 @@ def check_page_canary_routing(
 
 
 __all__ = [
+    "Dispatch",
+    "MatchedRouteStep",
     "PAGE_CANARY_ALERT_LABELS",
     "check_page_canary_routing",
+    "resolve_dispatch",
     "resolve_receivers",
 ]
