@@ -253,11 +253,57 @@ class _CanarySpec:
         return self.rate_window_seconds + self.resolve_safety_seconds
 
 
+# Safety factor applied to the parsed rule threshold when sizing the
+# emission interval. The conformance test only demands the steady-state
+# emission rate (``1 / interval_seconds``) clear ``threshold * 1.5``;
+# we aim higher here because the *transient* rate while the rate window
+# is filling up is well below the steady state, and we want the
+# ``for:`` countdown to start promptly rather than only once the window
+# is fully saturated. Encoded as a constant so a future operator only
+# has to reason about "is 5x headroom still enough?", not recompute an
+# interval per rule.
+_EMISSION_SAFETY_FACTOR = 5.0
+
+
+def _derive_interval_seconds(
+    *,
+    threshold: float,
+    rate_window_seconds: int,
+    safety_factor: float = _EMISSION_SAFETY_FACTOR,
+) -> int:
+    """Derive a safe emission interval from the rule's threshold + rate window.
+
+    The Prometheus rule fires when
+    ``rate(audit_record_failures_total[rate_window]) > threshold``. At
+    steady state, evenly-spaced emissions at interval ``I`` produce a
+    rate of ``1/I`` events per second through ``rate()``. To clear the
+    threshold with headroom we need ``1/I > threshold * safety_factor``,
+    i.e. ``I < 1 / (threshold * safety_factor)`` — so we floor that to
+    the largest integer interval that still satisfies the inequality.
+
+    Two edge cases:
+
+    - ``threshold == 0`` (warning rule today): the inequality is
+      trivially satisfied by any positive emission rate, so we fall
+      back to the rate-window-derived cap below.
+    - Even with a non-zero threshold, we never want to emit so slowly
+      that the rate window sees only a handful of samples — that makes
+      the steady-state assumption fragile against the first missed
+      tick. Cap the interval at ``rate_window_seconds // 10`` so the
+      window always sees at least ~10 emissions.
+    """
+    max_interval = max(1, rate_window_seconds // 10)
+    if threshold <= 0:
+        return max_interval
+    required_rate = threshold * safety_factor
+    interval = max(1, math.floor(1.0 / required_rate))
+    return min(interval, max_interval)
+
+
 def _build_canary_spec(
     *,
     rule_alert_name: str,
     action: str,
-    interval_seconds: int,
     appear_safety_seconds: int,
     resolve_safety_seconds: int,
     entity_type: str = "CanaryEntity",
@@ -271,7 +317,17 @@ def _build_canary_spec(
         for_seconds=rule.for_seconds,
         rate_window_seconds=rule.rate_window_seconds,
         threshold=rule.threshold,
-        interval_seconds=interval_seconds,
+        # Derived from the parsed rule rather than hand-tuned per spec
+        # so an operator editing only ``audit_alerts.yml`` (e.g.
+        # bumping the page threshold from 0.1 to 1.0) does not also
+        # have to recompute a safe interval here. ``_derive_interval_seconds``
+        # owns the safety-margin reasoning; the conformance test in
+        # ``test_audit_canary.RuleConformanceTests`` still guards the
+        # arithmetic.
+        interval_seconds=_derive_interval_seconds(
+            threshold=rule.threshold,
+            rate_window_seconds=rule.rate_window_seconds,
+        ),
         appear_safety_seconds=appear_safety_seconds,
         resolve_safety_seconds=resolve_safety_seconds,
     )
@@ -284,7 +340,6 @@ def _build_canary_spec(
 _WARNING_CANARY = _build_canary_spec(
     rule_alert_name="AuditRecordFailuresWarning",
     action="canary.warning",
-    interval_seconds=30,
     appear_safety_seconds=30,
     # 5 min on top of the rate window: matches the README runbook's
     # "if it hasn't cleared in 10 min, escalate" guidance for the
@@ -294,14 +349,13 @@ _WARNING_CANARY = _build_canary_spec(
 
 # Page rule: ``rate(...[5m]) > 0.1 for: 5m``. Unlike the warning, the
 # rate has to climb past a NON-zero threshold before the ``for:``
-# countdown starts. At the page canary's emission rate (0.5/s) the rate
-# window crosses 0.1/s after roughly one minute of emission, so the
-# appear budget needs an extra ~5 min of climb headroom on top of
+# countdown starts. At the page canary's derived emission rate the rate
+# window crosses the threshold after roughly one minute of emission, so
+# the appear budget needs an extra ~5 min of climb headroom on top of
 # ``for + rate_window``.
 _PAGE_CANARY = _build_canary_spec(
     rule_alert_name="AuditRecordFailuresPage",
     action="canary.page",
-    interval_seconds=2,
     appear_safety_seconds=5 * 60,
     resolve_safety_seconds=5 * 60,
 )
