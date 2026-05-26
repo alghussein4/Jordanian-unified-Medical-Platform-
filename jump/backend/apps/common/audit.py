@@ -2,7 +2,15 @@ from .models import AuditEntry
 
 
 def record(request, action: str, entity_type: str, entity_id, *, before=None, after=None):
-    """Persist an AuditEntry. Best-effort, swallows errors."""
+    """Persist an AuditEntry. Best-effort, swallows errors.
+
+    IMPORTANT: callers must invoke ``record()`` inside the same
+    ``transaction.atomic`` block as the write it audits. Without that, a
+    racing request can overwrite the row between the audited save and the
+    audit insert, so the audit row's ``before``/``after`` snapshot drifts
+    away from what was actually stored. Wrapping save+audit in one atomic
+    block makes the pair commit together (or roll back together).
+    """
     try:
         ip = ""
         if request is not None:

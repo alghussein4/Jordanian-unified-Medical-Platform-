@@ -1,3 +1,4 @@
+from django.db import transaction
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -54,21 +55,22 @@ class RegisterView(generics.CreateAPIView):
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        user, generated_password = serializer.save()
-        audit_record(
-            request,
-            "user.create",
-            "User",
-            user.id,
-            after={
-                "id": user.id,
-                "email": user.email,
-                "full_name": user.full_name,
-                "role": user.role,
-                "hospital_id": user.hospital_id,
-                "is_active": user.is_active,
-            },
-        )
+        with transaction.atomic():
+            user, generated_password = serializer.save()
+            audit_record(
+                request,
+                "user.create",
+                "User",
+                user.id,
+                after={
+                    "id": user.id,
+                    "email": user.email,
+                    "full_name": user.full_name,
+                    "role": user.role,
+                    "hospital_id": user.hospital_id,
+                    "is_active": user.is_active,
+                },
+            )
         out = UserAdminListSerializer(user).data
         if generated_password:
             out["generated_password"] = generated_password

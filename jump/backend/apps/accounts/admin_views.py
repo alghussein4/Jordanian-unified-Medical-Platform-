@@ -1,3 +1,4 @@
+from django.db import transaction
 from rest_framework import viewsets, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -66,14 +67,15 @@ class UserAdminViewSet(viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        user, generated_password = serializer.save()
-        audit_record(
-            request,
-            "user.create",
-            "User",
-            user.id,
-            after=_user_snapshot(user),
-        )
+        with transaction.atomic():
+            user, generated_password = serializer.save()
+            audit_record(
+                request,
+                "user.create",
+                "User",
+                user.id,
+                after=_user_snapshot(user),
+            )
         out = UserAdminListSerializer(user).data
         # If the MOH coordinator did not provide a password, we generated one
         # and surface it exactly once so it can be handed to the new user.
@@ -98,16 +100,17 @@ class UserAdminViewSet(viewsets.ModelViewSet):
                 raise ValidationError(
                     {"is_active": "You cannot deactivate your own account."}
                 )
-        response = super().update(request, *args, **kwargs)
-        instance.refresh_from_db()
-        audit_record(
-            request,
-            "user.update",
-            "User",
-            instance.id,
-            before=before,
-            after=_user_snapshot(instance),
-        )
+        with transaction.atomic():
+            response = super().update(request, *args, **kwargs)
+            instance.refresh_from_db()
+            audit_record(
+                request,
+                "user.update",
+                "User",
+                instance.id,
+                before=before,
+                after=_user_snapshot(instance),
+            )
         return response
 
     def destroy(self, request, *args, **kwargs):
@@ -118,15 +121,16 @@ class UserAdminViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         before = _user_snapshot(user)
-        # Soft-delete so audit trails / FKs survive.
-        user.is_active = False
-        user.save(update_fields=["is_active"])
-        audit_record(
-            request,
-            "user.deactivate",
-            "User",
-            user.id,
-            before=before,
-            after=_user_snapshot(user),
-        )
+        with transaction.atomic():
+            # Soft-delete so audit trails / FKs survive.
+            user.is_active = False
+            user.save(update_fields=["is_active"])
+            audit_record(
+                request,
+                "user.deactivate",
+                "User",
+                user.id,
+                before=before,
+                after=_user_snapshot(user),
+            )
         return Response(status=status.HTTP_204_NO_CONTENT)

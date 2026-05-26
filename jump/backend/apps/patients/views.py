@@ -254,8 +254,11 @@ class ClinicalNoteListCreateView(generics.ListCreateAPIView):
         if user.role not in NOTES_WRITER_ROLES:
             raise PermissionDenied("Only medical staff can create notes.")
         patient = self._get_patient()
-        note = serializer.save(patient=patient, author=user)
-        record(
-            self.request, "note.create", "ClinicalNote", note.id,
-            after={"kind": note.kind, "is_critical": note.is_critical, "patient_id": patient.id},
-        )
+        # Wrap save + audit in one atomic block so the audit row can't drift
+        # from the stored note under heavy concurrent edits.
+        with transaction.atomic():
+            note = serializer.save(patient=patient, author=user)
+            record(
+                self.request, "note.create", "ClinicalNote", note.id,
+                after={"kind": note.kind, "is_critical": note.is_critical, "patient_id": patient.id},
+            )

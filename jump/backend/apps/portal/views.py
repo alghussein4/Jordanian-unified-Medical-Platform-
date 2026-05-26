@@ -1,5 +1,6 @@
 from django.core.cache import cache
 from django.core.mail import send_mail
+from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 from rest_framework import generics
@@ -28,18 +29,19 @@ class PortalRegistrationThrottle(AnonRateThrottle):
 def register(request):
     serializer = DonorRegistrationSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-    obj = serializer.save()
-    record(
-        request,
-        "portal.register",
-        "DonorRegistration",
-        obj.id,
-        after={
-            "id": obj.id,
-            "organs_pledged": obj.organs_pledged,
-            "signed_at": str(obj.signed_at),
-        },
-    )
+    with transaction.atomic():
+        obj = serializer.save()
+        record(
+            request,
+            "portal.register",
+            "DonorRegistration",
+            obj.id,
+            after={
+                "id": obj.id,
+                "organs_pledged": obj.organs_pledged,
+                "signed_at": str(obj.signed_at),
+            },
+        )
     try:
         send_mail(
             subject="Confirm your organ donor registration",
@@ -83,27 +85,28 @@ def verify(request):
     if not obj:
         return Response({"detail": "Invalid or already-used verification token."}, status=400)
 
-    try:
-        donor = Donor.objects.create(
-            kind="pre_registered",
-            status="pending",
-            organs_pledged=obj.organs_pledged,
-            notes=f"Public portal registration #{obj.id} - {obj.full_name}",
+    with transaction.atomic():
+        try:
+            donor = Donor.objects.create(
+                kind="pre_registered",
+                status="pending",
+                organs_pledged=obj.organs_pledged,
+                notes=f"Public portal registration #{obj.id} - {obj.full_name}",
+            )
+            obj.coordination_donor = donor
+        except Exception:
+            pass
+
+        obj.is_verified = True
+        obj.save(update_fields=["is_verified", "coordination_donor"])
+
+        record(
+            request,
+            "portal.verify",
+            "DonorRegistration",
+            obj.id,
+            after={"id": obj.id, "verified": True},
         )
-        obj.coordination_donor = donor
-    except Exception:
-        pass
-
-    obj.is_verified = True
-    obj.save(update_fields=["is_verified", "coordination_donor"])
-
-    record(
-        request,
-        "portal.verify",
-        "DonorRegistration",
-        obj.id,
-        after={"id": obj.id, "verified": True},
-    )
 
     return Response(
         {

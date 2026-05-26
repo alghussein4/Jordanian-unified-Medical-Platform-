@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import generics, status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
@@ -96,10 +97,11 @@ class LivingDonorProfileViewSet(viewsets.ModelViewSet):
             )
             status_value = serializer.validated_data.get("status", "pending")
 
-        obj = serializer.save(
-            hospital=hospital, registered_by=user, status=status_value,
-        )
-        record(self.request, "living_donor_profile.create", "LivingDonorProfile", obj.id)
+        with transaction.atomic():
+            obj = serializer.save(
+                hospital=hospital, registered_by=user, status=status_value,
+            )
+            record(self.request, "living_donor_profile.create", "LivingDonorProfile", obj.id)
 
     def perform_update(self, serializer):
         new_status = self.request.data.get("status")
@@ -107,8 +109,9 @@ class LivingDonorProfileViewSet(viewsets.ModelViewSet):
             raise PermissionDenied(
                 "Only the Ministry of Health can approve or reject a living-donor profile."
             )
-        obj = serializer.save()
-        record(self.request, "living_donor_profile.update", "LivingDonorProfile", obj.id)
+        with transaction.atomic():
+            obj = serializer.save()
+            record(self.request, "living_donor_profile.update", "LivingDonorProfile", obj.id)
 
 
 class IsMohOrHospitalStaff(IsAuthenticated):
@@ -222,11 +225,12 @@ class DonorViewSet(viewsets.ModelViewSet):
         hospital = user.hospital if user.is_authenticated else None
         patient_id = self.request.data.get("patient_id")
         self._validate_patient_id(patient_id)
-        donor = serializer.save(
-            attending_user=user if user.is_authenticated else None,
-            registering_hospital=hospital,
-        )
-        record(self.request, "donor.create", "Donor", donor.id, after=DonorSerializer(donor).data)
+        with transaction.atomic():
+            donor = serializer.save(
+                attending_user=user if user.is_authenticated else None,
+                registering_hospital=hospital,
+            )
+            record(self.request, "donor.create", "Donor", donor.id, after=DonorSerializer(donor).data)
 
     def update(self, request, *args, **kwargs):
         donor = self.get_object()
@@ -357,11 +361,12 @@ class MatchViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated, IsMoh])
     def approve(self, request, pk=None):  # pylint: disable=unused-argument
         match = self.get_object()
-        before = MatchSerializer(match).data
-        match.status = "approved"
-        match.approved_by_moh = request.user
-        match.save()
-        record(request, "match.approve", "Match", match.id, before=before, after=MatchSerializer(match).data)
+        with transaction.atomic():
+            before = MatchSerializer(match).data
+            match.status = "approved"
+            match.approved_by_moh = request.user
+            match.save()
+            record(request, "match.approve", "Match", match.id, before=before, after=MatchSerializer(match).data)
         # Notify both hospitals' surgeons + coordinators that the harvest is
         # cleared to proceed.
         try:
@@ -384,10 +389,11 @@ class MatchViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated, IsMoh])
     def connect(self, request, pk=None):  # pylint: disable=unused-argument
         match = self.get_object()
-        before = MatchSerializer(match).data
-        match.status = "connected"
-        match.save()
-        record(request, "match.connect", "Match", match.id, before=before, after=MatchSerializer(match).data)
+        with transaction.atomic():
+            before = MatchSerializer(match).data
+            match.status = "connected"
+            match.save()
+            record(request, "match.connect", "Match", match.id, before=before, after=MatchSerializer(match).data)
         return Response(MatchSerializer(match).data)
 
 
@@ -401,10 +407,11 @@ def generate_family_consent(request):
     if not donor:
         return Response({"detail": "donor not found"}, status=404)
     pkg_text = CONSENT_TEMPLATE_AR + "\n\n---\n\n" + CONSENT_TEMPLATE_EN
-    pkg = FamilyConsentPackage.objects.create(
-        donor=donor, package_text=pkg_text, fatwa_refs=FATWA_REFS
-    )
-    record(request, "family_consent.generate", "FamilyConsentPackage", pkg.id)
+    with transaction.atomic():
+        pkg = FamilyConsentPackage.objects.create(
+            donor=donor, package_text=pkg_text, fatwa_refs=FATWA_REFS
+        )
+        record(request, "family_consent.generate", "FamilyConsentPackage", pkg.id)
     # Notify the hospital coordinator at the donor's hospital that the
     # consent package is ready for the family meeting.
     try:
@@ -480,9 +487,10 @@ class BrainDeathConfirmationViewSet(viewsets.ModelViewSet):
             )
         patient_id = self.request.data.get("patient")
         patient = self._scope_patient_or_403(patient_id)
-        bd = serializer.save(certifying_hospital=patient.hospital)
-        self._maybe_advance_donor_status(bd)
-        record(self.request, "brain_death.create", "BrainDeathConfirmation", bd.id)
+        with transaction.atomic():
+            bd = serializer.save(certifying_hospital=patient.hospital)
+            self._maybe_advance_donor_status(bd)
+            record(self.request, "brain_death.create", "BrainDeathConfirmation", bd.id)
 
     def perform_update(self, serializer):
         # Round 3: enforce the assessment lock. If the patient's
@@ -514,9 +522,10 @@ class BrainDeathConfirmationViewSet(viewsets.ModelViewSet):
         if "certifying_hospital" in validated and validated["certifying_hospital"].pk != original.certifying_hospital_id:
             raise PermissionDenied("Cannot reassign a brain-death record to a different hospital.")
 
-        bd = serializer.save()
-        self._maybe_advance_donor_status(bd)
-        record(self.request, "brain_death.update", "BrainDeathConfirmation", bd.id)
+        with transaction.atomic():
+            bd = serializer.save()
+            self._maybe_advance_donor_status(bd)
+            record(self.request, "brain_death.update", "BrainDeathConfirmation", bd.id)
 
     @staticmethod
     def _maybe_advance_donor_status(bd):
@@ -596,25 +605,26 @@ def assign_neurologists(request):
 
     n1 = found[int(n1_id)]
     n2 = found[int(n2_id)]
-    patient.assigned_neurologist_1 = n1
-    patient.assigned_neurologist_2 = n2
-    patient.brain_death_assessment_locked = True
-    patient.save(update_fields=[
-        "assigned_neurologist_1", "assigned_neurologist_2",
-        "brain_death_assessment_locked",
-    ])
+    with transaction.atomic():
+        patient.assigned_neurologist_1 = n1
+        patient.assigned_neurologist_2 = n2
+        patient.brain_death_assessment_locked = True
+        patient.save(update_fields=[
+            "assigned_neurologist_1", "assigned_neurologist_2",
+            "brain_death_assessment_locked",
+        ])
 
-    # Make sure a (possibly empty) BrainDeathConfirmation exists so the
-    # neurologists can immediately load and edit the record.
-    BrainDeathConfirmation.objects.get_or_create(
-        patient=patient,
-        defaults={"certifying_hospital": patient.hospital},
-    )
+        # Make sure a (possibly empty) BrainDeathConfirmation exists so the
+        # neurologists can immediately load and edit the record.
+        BrainDeathConfirmation.objects.get_or_create(
+            patient=patient,
+            defaults={"certifying_hospital": patient.hospital},
+        )
 
-    record(request, "brain_death.assign_neurologists", "Patient", patient.id, after={
-        "neurologist_1_id": n1.id,
-        "neurologist_2_id": n2.id,
-    })
+        record(request, "brain_death.assign_neurologists", "Patient", patient.id, after={
+            "neurologist_1_id": n1.id,
+            "neurologist_2_id": n2.id,
+        })
 
     try:
         notify.send_to_many(
@@ -691,8 +701,9 @@ class LivingDonorApplicationViewSet(viewsets.ModelViewSet):
             raise ValidationError({
                 "intended_recipient": "Recipient not found or not in your hospital."
             })
-        app = serializer.save(submitted_by=self.request.user)
-        record(self.request, "living_donor.create", "LivingDonorApplication", app.id)
+        with transaction.atomic():
+            app = serializer.save(submitted_by=self.request.user)
+            record(self.request, "living_donor.create", "LivingDonorApplication", app.id)
 
     def perform_update(self, serializer):
         # Only MoH may move an application into the moh_approved / moh_rejected
@@ -707,8 +718,9 @@ class LivingDonorApplicationViewSet(viewsets.ModelViewSet):
                     "Only the Ministry of Health can approve or reject a living-donor application."
                 )
             extra["moh_decision_by"] = self.request.user
-        app = serializer.save(**extra)
-        record(self.request, "living_donor.update", "LivingDonorApplication", app.id)
+        with transaction.atomic():
+            app = serializer.save(**extra)
+            record(self.request, "living_donor.update", "LivingDonorApplication", app.id)
 
         # Notify the right people whenever the lifecycle state crosses a
         # meaningful threshold. Surface failures to the log so silent
@@ -768,8 +780,9 @@ class LivingDonorApplicationViewSet(viewsets.ModelViewSet):
                 data[k] = v[0]
         serializer = LivingDonorWorkupSerializer(data=data)
         serializer.is_valid(raise_exception=True)
-        item = serializer.save(application=app, performed_by=request.user)
-        record(request, "living_donor.workup_add", "LivingDonorWorkup", item.id)
+        with transaction.atomic():
+            item = serializer.save(application=app, performed_by=request.user)
+            record(request, "living_donor.workup_add", "LivingDonorWorkup", item.id)
         return Response(LivingDonorWorkupSerializer(item).data, status=status.HTTP_201_CREATED)
 
 
