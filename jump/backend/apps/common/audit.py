@@ -1,4 +1,8 @@
+import logging
+
 from .models import AuditEntry
+
+logger = logging.getLogger(__name__)
 
 
 def record(request, action: str, entity_type: str, entity_id, *, before=None, after=None):
@@ -25,4 +29,11 @@ def record(request, action: str, entity_type: str, entity_id, *, before=None, af
             ip=ip[:64],
         )
     except Exception:
-        pass
+        logger.exception(
+            "Failed to record audit entry",
+            extra={
+                "audit_action": action,
+                "audit_entity_type": entity_type,
+                "audit_entity_id": str(entity_id),
+            },
+        )
