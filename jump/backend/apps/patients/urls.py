@@ -1,6 +1,7 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from .views import (
+    ClinicalNoteListCreateView,
     PatientViewSet,
     MyProfileView,
     MyHistoryView,
@@ -22,5 +23,7 @@ urlpatterns = [
     path("patients/my/vitals/",    MyVitalsView.as_view(),    name="my-vitals"),
     path("patients/my/hospitals/", MyHospitalsView.as_view(), name="my-hospitals"),
     path("patients/my/relatives/", MyRelativesView.as_view(), name="my-relatives"),
+    # Clinical Notes
+    path("patients/<int:patient_pk>/notes/", ClinicalNoteListCreateView.as_view(), name="patient-notes"),
     path("", include(router.urls)),
 ]

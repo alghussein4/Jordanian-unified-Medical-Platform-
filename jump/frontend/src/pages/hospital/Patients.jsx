@@ -5,6 +5,7 @@ import { Card, BloodPill, Badge, PageHeader, Button, LoadingBlock } from "../../
 import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
 import { fmtDate } from "../../lib/format";
+import UrgencyBadge from "../../components/UrgencyBadge";
 
 const ALLOWED = [".pdf", ".jpg", ".jpeg", ".png"];
 const ALLOWED_MIME = ["application/pdf", "image/jpeg", "image/jpg", "image/png"];
@@ -176,6 +177,7 @@ export default function Patients() {
               <thead className="text-left text-xs uppercase tracking-wider text-muted bg-elevated">
                 <tr>
                   <th className="px-4 py-3">Name</th>
+                  <th className="px-4 py-3">Urgency</th>
                   <th className="px-4 py-3">National ID</th>
                   <th className="px-4 py-3">Blood</th>
                   <th className="px-4 py-3">Sex</th>
@@ -204,6 +206,9 @@ export default function Patients() {
                         <p className="font-medium hover:underline">{p.full_name_en}</p>
                         <p className="text-xs text-muted ar">{p.full_name_ar}</p>
                       </Link>
+                    </td>
+                    <td className="px-4 py-3">
+                      <UrgencyBadge urgency={p.urgency} />
                     </td>
                     <td className="px-4 py-3 mono text-xs">{p.national_id}</td>
                     <td className="px-4 py-3"><BloodPill type={p.blood_type} /></td>

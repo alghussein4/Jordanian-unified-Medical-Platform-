@@ -25,23 +25,23 @@ export default function Dashboard() {
   return (
     <div>
       <PageHeader
-        title="Hospital control room"
-        subtitle="Live snapshot of your hospital's organ care pipeline."
+        title={t("dash_title")}
+        subtitle={t("dash_subtitle")}
         right={<Button to="/app/patients/new"><Icon.Plus /> {t("patients_new")}</Button>}
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <StatCard icon={Icon.Users} label={t("dash_active_patients")} value={patients.length} sub="Across your hospital" tone="info" />
-        <StatCard icon={Icon.Doc} label={t("dash_documents_today")} value={Math.max(7, patients.length)} sub="Uploaded in the last 24h" tone="success" />
-        <StatCard icon={Icon.Clock} label={t("dash_pending_match")} value={pending.length} sub={`${matches.length} active total`} tone="warning" />
-        <StatCard icon={Icon.Brain} label={t("dash_avg_extract_time")} value="1.2s" sub="OCR + viability" tone="info" />
+        <StatCard icon={Icon.Users} label={t("dash_active_patients")} value={patients.length} sub={t("dash_sub_across_hospital")} tone="info" />
+        <StatCard icon={Icon.Doc} label={t("dash_documents_today")} value={Math.max(7, patients.length)} sub={t("dash_sub_24h")} tone="success" />
+        <StatCard icon={Icon.Clock} label={t("dash_pending_match")} value={pending.length} sub={`${matches.length} ${t("dash_sub_active_total")}`} tone="warning" />
+        <StatCard icon={Icon.Brain} label={t("dash_avg_extract_time")} value="1.2s" sub={t("dash_sub_ocr")} tone="info" />
       </div>
 
       <div className="grid lg:grid-cols-3 gap-4">
         <Card className="lg:col-span-2">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="display text-lg font-semibold">Recent patients</h2>
-            <Link to="/app/patients" className="text-xs text-[var(--color-primary)]">View all →</Link>
+            <h2 className="display text-lg font-semibold">{t("dash_recent_patients")}</h2>
+            <Link to="/app/patients" className="text-xs text-[var(--color-primary)]">{t("dash_view_all")}</Link>
           </div>
           <ul className="divide-y divide-border">
             {patients.slice(0, 6).map((p) => (
@@ -52,26 +52,26 @@ export default function Dashboard() {
                 </div>
                 <div className="flex items-center gap-3">
                   <Badge tone="muted">{p.blood_type}</Badge>
-                  <Link to="/app/records" className="text-xs text-[var(--color-primary)]">Records →</Link>
+                  <Link to="/app/records" className="text-xs text-[var(--color-primary)]">{t("dash_records_link")}</Link>
                 </div>
               </li>
             ))}
-            {patients.length === 0 && <li className="py-3 text-sm text-muted">No patients yet.</li>}
+            {patients.length === 0 && <li className="py-3 text-sm text-muted">{t("dash_no_patients")}</li>}
           </ul>
         </Card>
 
         <Card>
           <div className="flex items-center justify-between mb-4">
-            <h2 className="display text-lg font-semibold">Awaiting MoH</h2>
-            <Link to="/app/coordination" className="text-xs text-[var(--color-primary)]">Coordination →</Link>
+            <h2 className="display text-lg font-semibold">{t("dash_awaiting_moh")}</h2>
+            <Link to="/app/coordination" className="text-xs text-[var(--color-primary)]">{t("dash_coordination_link")}</Link>
           </div>
-          {pending.length === 0 && <p className="text-sm text-muted">Nothing pending.</p>}
+          {pending.length === 0 && <p className="text-sm text-muted">{t("dash_nothing_pending")}</p>}
           <ul className="space-y-3">
             {pending.slice(0, 4).map((m) => (
               <li key={m.id} className="rounded-xl border border-border p-3">
                 <div className="flex items-center justify-between">
                   <p className="font-semibold">{organLabel(m.organ)}</p>
-                  <Badge tone="warning">awaiting MoH</Badge>
+                  <Badge tone="warning">{t("dash_awaiting_moh_badge")}</Badge>
                 </div>
                 <p className="text-xs text-muted mt-1">Score {(m.compatibility_score*100).toFixed(0)}% · {fmtDateTime(m.created_at)}</p>
               </li>

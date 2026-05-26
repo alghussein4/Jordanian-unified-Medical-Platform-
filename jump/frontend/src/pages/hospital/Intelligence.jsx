@@ -12,6 +12,7 @@ const TABS = [
 ];
 
 const ORGANS = ["kidney", "liver"];
+const _VERDICT_TONE = { suitable: "success", caution: "warning", not_suitable: "danger" };
 
 export default function Intelligence() {
   const { t } = useT();

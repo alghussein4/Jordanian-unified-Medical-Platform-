@@ -7,10 +7,10 @@ import { useT } from "../../lib/i18n";
 import { Icon } from "../../components/Icons";
 
 const ROLES = [
-  { role: "DOCTOR",   titleKey: "landing_role_doctor",  subKey: "landing_role_doctor_sub",  email: "doctor@jump.jo",  icon: Icon.Heart },
-  { role: "LAB_TECH", titleKey: "landing_role_lab",     subKey: "landing_role_lab_sub",     email: "lab@jump.jo",     icon: Icon.Beaker },
-  { role: "MOH",      titleKey: "landing_role_moh",     subKey: "landing_role_moh_sub",     email: "moh@jump.jo",     icon: Icon.Globe },
-  { role: "PATIENT",  titleKey: "landing_role_patient", subKey: "landing_role_patient_sub", email: "patient@jump.jo", icon: Icon.Donor },
+  { role: "DOCTOR",   titleKey: "landing_role_doctor",  subKey: "landing_role_doctor_sub",  email: "ahmad.nabulsi@jump.jo",   icon: Icon.Heart },
+  { role: "LAB_TECH", titleKey: "landing_role_lab",     subKey: "landing_role_lab_sub",     email: "nour.saleh@jump.jo",      icon: Icon.Beaker },
+  { role: "MOH",      titleKey: "landing_role_moh",     subKey: "landing_role_moh_sub",     email: "coordinator.moh@jump.jo", icon: Icon.Globe },
+  { role: "PATIENT",  titleKey: "landing_role_patient", subKey: "landing_role_patient_sub", email: "patient@jump.jo",         icon: Icon.Donor },
 ];
 
 const DEMO_PASSWORD = "JumpDemo!2026";
@@ -205,6 +205,7 @@ export default function Landing() {
                     icon={r.icon}
                     title={t(r.titleKey)}
                     sub={t(r.subKey)}
+                    email={r.email}
                   />
                 ))}
               </div>
@@ -311,7 +312,7 @@ export default function Landing() {
             <div className="mt-7 flex flex-wrap gap-3">
               <Link
                 to="/register"
-                className="inline-flex items-center gap-2 rounded-xl px-6 py-3 font-semibold transition bg-[var(--color-primary)] text-[var(--color-primary-fg)] hover:opacity-90"
+                className="inline-flex items-center gap-2 rounded-xl px-6 py-3 font-semibold transition bg-[var(--color-primary)] text-[var(--color-primary-fg)] hover:opacity-90 shadow-lg shadow-[color-mix(in_oklch,var(--color-primary)_35%,transparent)]"
               >
                 <Icon.Heart /> {t("landing_donor_cta")}
               </Link>
@@ -340,6 +341,29 @@ export default function Landing() {
                 body={t("landing_donor_benefit_3_b")}
               />
             </div>
+
+            {/* FAQ banner */}
+            <Link
+              to="/faq"
+              className="group mt-8 flex items-center justify-between gap-4 rounded-2xl border border-[color-mix(in_oklch,var(--color-primary)_35%,var(--color-border))] bg-[color-mix(in_oklch,var(--color-primary)_8%,var(--color-surface))] px-6 py-4 transition hover:border-[var(--color-primary)] hover:bg-[color-mix(in_oklch,var(--color-primary)_14%,var(--color-surface))] hover:shadow-lg hover:shadow-[color-mix(in_oklch,var(--color-primary)_18%,transparent)]"
+            >
+              <div className="flex items-center gap-4">
+                <span className="shrink-0 inline-flex items-center justify-center rounded-xl w-10 h-10 bg-[color-mix(in_oklch,var(--color-primary)_18%,var(--color-surface))] text-[var(--color-primary)] border border-[color-mix(in_oklch,var(--color-primary)_30%,transparent)] text-lg font-bold">
+                  ?
+                </span>
+                <div>
+                  <p className="font-semibold text-sm leading-tight">
+                    {t("landing_donor_faq_prompt", "Have questions about organ donation?")}
+                  </p>
+                  <p className="text-xs text-muted mt-0.5">
+                    {t("landing_donor_faq_sub", "Religious rulings, medical facts, legal rights — all answered.")}
+                  </p>
+                </div>
+              </div>
+              <span className="shrink-0 inline-flex items-center gap-1 text-[var(--color-primary)] text-sm font-semibold transition-transform group-hover:translate-x-1">
+                {t("landing_faq_view_all", "View FAQ")} <span aria-hidden>→</span>
+              </span>
+            </Link>
           </div>
 
           {/* Donor card preview */}
@@ -412,7 +436,7 @@ function Stat({ value, label }) {
   );
 }
 
-function RoleCard({ selected, onClick, icon: IconCmp, title, sub }) {
+function RoleCard({ selected, onClick, icon: IconCmp, title, sub, email }) {
   return (
     <button
       type="button"
@@ -434,6 +458,7 @@ function RoleCard({ selected, onClick, icon: IconCmp, title, sub }) {
       </span>
       <span className="text-sm font-semibold leading-tight">{title}</span>
       <span className="text-[0.65rem] text-muted leading-tight">{sub}</span>
+      <span className="text-[0.6rem] mono text-muted leading-tight break-all">{email}</span>
     </button>
   );
 }

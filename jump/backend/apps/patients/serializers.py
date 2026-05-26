@@ -5,7 +5,7 @@ from rest_framework import serializers
 from apps.accounts.models import Hospital
 from apps.records.models import ExtractedField
 
-from .models import MedicalHistoryEntry, Patient, Relative
+from .models import ClinicalNote, MedicalHistoryEntry, Patient, Relative
 
 
 # ── Round 3: shared field validators ──────────────────────────────────────
@@ -48,6 +48,7 @@ class MedicalHistoryEntrySerializer(serializers.ModelSerializer):
 
 class PatientSerializer(serializers.ModelSerializer):
     history_count = serializers.SerializerMethodField()
+    critical_notes_count = serializers.SerializerMethodField()
     pre_registered_donor_alert = serializers.SerializerMethodField()
     organs_pledged = serializers.SerializerMethodField()
     assigned_neurologist_1_name = serializers.CharField(
@@ -78,8 +79,10 @@ class PatientSerializer(serializers.ModelSerializer):
             "assigned_neurologist_1_name",
             "assigned_neurologist_2",
             "assigned_neurologist_2_name",
+            "urgency",
             "created_at",
             "history_count",
+            "critical_notes_count",
         )
         read_only_fields = (
             "brain_death_assessment_locked",
@@ -99,6 +102,9 @@ class PatientSerializer(serializers.ModelSerializer):
 
     def get_history_count(self, obj):
         return obj.history.count()
+
+    def get_critical_notes_count(self, obj):
+        return obj.clinical_notes.filter(is_critical=True).count()
 
     def get_pre_registered_donor_alert(self, obj):
         return bool(obj.is_pre_registered_donor)
@@ -155,3 +161,17 @@ class RelativeSerializer(serializers.ModelSerializer):
     class Meta:
         model = Relative
         fields = ("id", "full_name", "relationship", "phone", "national_id", "notes")
+
+
+class ClinicalNoteSerializer(serializers.ModelSerializer):
+    author_name = serializers.CharField(source="author.full_name", read_only=True)
+    author_role = serializers.CharField(source="author.role", read_only=True)
+
+    class Meta:
+        model = ClinicalNote
+        fields = (
+            "id", "patient", "kind", "body", "is_critical",
+            "author", "author_name", "author_role",
+            "created_at", "updated_at",
+        )
+        read_only_fields = ("author", "author_name", "author_role", "patient", "created_at", "updated_at")

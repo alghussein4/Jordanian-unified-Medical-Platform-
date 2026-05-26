@@ -8,6 +8,7 @@ import Landing from "./pages/public/Landing.jsx";
 import Register from "./pages/public/Register.jsx";
 import Card from "./pages/public/Card.jsx";
 import Faq from "./pages/public/Faq.jsx";
+import Awareness from "./pages/public/Awareness.jsx";
 
 import Dashboard from "./pages/hospital/Dashboard.jsx";
 import Patients from "./pages/hospital/Patients.jsx";
@@ -21,6 +22,7 @@ import NewDonor from "./pages/hospital/NewDonor.jsx";
 import Labs from "./pages/hospital/Labs.jsx";
 import LivingDonors from "./pages/hospital/LivingDonors.jsx";
 import BrainDeath from "./pages/hospital/BrainDeath.jsx";
+import ActivityLog from "./pages/hospital/ActivityLog.jsx";
 
 import Coordination from "./pages/moh/Coordination.jsx";
 import Surveillance from "./pages/moh/Surveillance.jsx";
@@ -52,6 +54,7 @@ export default function App() {
       <Route element={<PublicLayout />}>
         <Route path="/register" element={<Register />} />
         <Route path="/faq" element={<Faq />} />
+        <Route path="/awareness" element={<Awareness />} />
       </Route>
 
       <Route path="/app" element={<AppLayout />}>
@@ -76,6 +79,7 @@ export default function App() {
         <Route path="patient/profile"    element={<PatientProfile />} />
         <Route path="patient/hospitals"  element={<PatientHospitals />} />
         <Route path="patient/relatives"  element={<PatientRelatives />} />
+        <Route path="activity" element={<ActivityLog />} />
         <Route path="settings" element={<Settings />} />
       </Route>
 

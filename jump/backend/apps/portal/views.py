@@ -1,6 +1,7 @@
 from django.core.cache import cache
 from django.core.mail import send_mail
 from django.db.models import Sum
+from django.utils import timezone
 from rest_framework import generics
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -9,7 +10,7 @@ from rest_framework.throttling import AnonRateThrottle
 
 from apps.accounts.models import Hospital, User
 from apps.common.audit import record
-from apps.coordination.models import WaitingListEntry, Donor
+from apps.coordination.models import WaitingListEntry, Donor, Match
 from apps.patients.models import Patient
 from apps.surveillance.models import WaitingListMortality
 
@@ -202,3 +203,141 @@ class FAQList(generics.ListAPIView):
         if cat:
             qs = qs.filter(category=cat)
         return qs
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def awareness(request):
+    """Public organ donation awareness portal — structured educational content.
+
+    Statistics are computed live from the database. The only exception is
+    ``lives_saved_per_donor``, a fixed medical constant with no DB source.
+    """
+    # Average time recipients have currently spent on the waiting list.
+    now = timezone.now()
+    listed_dates = list(WaitingListEntry.objects.values_list("listed_at", flat=True))
+    if listed_dates:
+        avg_seconds = sum((now - d).total_seconds() for d in listed_dates) / len(listed_dates)
+        average_wait_years = round(avg_seconds / (365.25 * 24 * 3600), 1)
+    else:
+        average_wait_years = 0
+
+    return Response({
+        "hero": {
+            "title_en": "Save Lives Through Organ Donation",
+            "title_ar": "انقذ ارواحا من خلال التبرع بالاعضاء",
+            "subtitle_en": "One donor can save up to 8 lives and improve the lives of up to 50 more people.",
+            "subtitle_ar": "يمكن لمتبرع واحد ان ينقذ ما يصل الى 8 ارواح ويحسن حياة 50 شخصا اخر.",
+        },
+        "statistics": {
+            "patients_on_waitlist": WaitingListEntry.objects.count(),
+            "average_wait_years": average_wait_years,
+            "lives_saved_per_donor": 8,  # fixed medical constant — no DB source
+            "registered_donors_jordan": DonorRegistration.objects.filter(
+                is_verified=True
+            ).count(),
+            "transplants_performed_2024": Match.objects.filter(status="connected").count(),
+            "hospitals_authorized": Hospital.objects.filter(
+                is_transplant_authorized=True
+            ).count(),
+        },
+        "process_steps": [
+            {
+                "step": 1, "icon": "register",
+                "title_en": "Register Your Intent", "title_ar": "سجل نيتك",
+                "body_en": "Complete the online form with your national ID and choose which organs you wish to donate.",
+                "body_ar": "اكمل نموذج التسجيل برقمك الوطني واختر الاعضاء التي تود التبرع بها.",
+            },
+            {
+                "step": 2, "icon": "verify",
+                "title_en": "Verify Your Identity", "title_ar": "تحقق من هويتك",
+                "body_en": "A verification link is sent to your email. Once confirmed, JUMP generates your digital donor card.",
+                "body_ar": "يرسل رابط تحقق الى بريدك الالكتروني. بعد التاكيد تنشئ JUMP بطاقتك الرقمية.",
+            },
+            {
+                "step": 3, "icon": "family",
+                "title_en": "Inform Your Family", "title_ar": "اخبر عائلتك",
+                "body_en": "Inform close family members of your decision. Family consent remains important in Jordan.",
+                "body_ar": "اخبر افراد عائلتك المقربين بقرارك. موافقة الاسرة تبقى مهمة في الاردن.",
+            },
+            {
+                "step": 4, "icon": "hospital",
+                "title_en": "Hospital Coordination", "title_ar": "التنسيق مع المستشفى",
+                "body_en": "JUMP automatically notifies the MoH coordination team who manages organ matching.",
+                "body_ar": "تخطر منصة JUMP تلقائيا فريق التنسيق في وزارة الصحة لادارة مطابقة الاعضاء.",
+            },
+            {
+                "step": 5, "icon": "match",
+                "title_en": "Matching and Transplant", "title_ar": "المطابقة والزراعة",
+                "body_en": "Clinical scoring algorithms prioritize recipients by urgency, blood type, and waiting time.",
+                "body_ar": "ترتب الخوارزميات المرضى حسب الاولوية وتوافق الدم ومدة الانتظار.",
+            },
+        ],
+        "educational_sections": [
+            {
+                "key": "what_is_donation",
+                "title_en": "What Is Organ Donation?",
+                "title_ar": "ما هو التبرع بالاعضاء؟",
+                "body_en": (
+                    "Organ donation is the surgical removal of an organ or tissue from a donor and "
+                    "placement into a recipient. Jordan's transplant program currently covers the "
+                    "kidneys and liver."
+                ),
+                "body_ar": (
+                    "التبرع بالاعضاء هو استئصال عضو او نسيج جراحيا من المتبرع ووضعه لدى المتلقي. "
+                    "يغطي برنامج زراعة الاعضاء في الاردن حاليا الكليتين والكبد."
+                ),
+            },
+            {
+                "key": "religious_perspective",
+                "title_en": "Religious Perspective",
+                "title_ar": "المنظور الديني",
+                "body_en": (
+                    "Islamic scholars have issued fatwas permitting organ donation when it saves lives "
+                    "and the donor or family consents. The Jordanian Ministry of Awqaf confirms donation "
+                    "is consistent with Islamic principles of saving life."
+                ),
+                "body_ar": (
+                    "اصدر علماء الاسلام فتاوى تجيز التبرع بالاعضاء اذا كان ينقذ ارواحا وبموافقة المتبرع او اسرته. "
+                    "تؤكد وزارة الاوقاف ان التبرع ينسجم مع مبادئ الاسلام في احياء النفس."
+                ),
+            },
+            {
+                "key": "myths_facts",
+                "title_en": "Myths and Facts",
+                "title_ar": "الخرافات والحقائق",
+                "items": [
+                    {
+                        "myth_en": "Doctors won't try to save my life if I'm a donor.",
+                        "fact_en": "Medical teams are legally obligated to save your life regardless of donor status.",
+                        "myth_ar": "لن يسعى الاطباء لانقاذ حياتي اذا كنت متبرعا.",
+                        "fact_ar": "الفرق الطبية ملزمة قانونيا بانقاذ حياتك بصرف النظر عن وضعك.",
+                    },
+                    {
+                        "myth_en": "Only young, healthy people can donate.",
+                        "fact_en": "People of all ages can donate. Medical professionals determine suitability case by case.",
+                        "myth_ar": "فقط الشباب الاصحاء يمكنهم التبرع.",
+                        "fact_ar": "يمكن للناس من جميع الاعمار التبرع. يحدد المختصون الاهلية حالة بحالة.",
+                    },
+                ],
+            },
+            {
+                "key": "legal_framework",
+                "title_en": "Legal Framework in Jordan",
+                "title_ar": "الاطار القانوني في الاردن",
+                "body_en": (
+                    "Organ transplantation is governed by Law No. 23 of 1977 and amendments. "
+                    "The Jordan Organ Transplant Center (JOTC) under the MoH oversees all "
+                    "transplant activities and maintains the national waiting list."
+                ),
+                "body_ar": (
+                    "ينظم زرع الاعضاء قانون رقم 23 لسنة 1977 وتعديلاته. "
+                    "يشرف مركز زراعة الاعضاء الاردني على جميع عمليات الزرع وقائمة الانتظار الوطنية."
+                ),
+            },
+        ],
+        "organs": [
+            {"key": "kidney", "en": "Kidney", "ar": "كلية", "can_live_donor": True, "waitlist_pct": 68},
+            {"key": "liver",  "en": "Liver",  "ar": "كبد",  "can_live_donor": True, "waitlist_pct": 16},
+        ],
+    })

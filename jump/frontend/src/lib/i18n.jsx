@@ -1,27 +1,36 @@
-import { createContext, useContext, useEffect, useMemo } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { en } from "./i18n.en";
+import { ar } from "./i18n.ar";
 
-// Round 4 Patch A: the app is English-only. Arabic strings (i18n.ar.js) are
-// kept in the repo for future re-introduction but are no longer imported or
-// rendered. The `lang` value is locked to "en" and `setLang` is a no-op so
-// existing components (Faq.jsx, Card.jsx, etc.) keep working without edits.
+const STRINGS = { en, ar };
 
 const I18nCtx = createContext(null);
 
 export function I18nProvider({ children }) {
+  const [lang, setLangState] = useState(
+    () => localStorage.getItem("jump-lang") || "en"
+  );
+
+  function setLang(next) {
+    localStorage.setItem("jump-lang", next);
+    setLangState(next);
+  }
+
   useEffect(() => {
-    document.documentElement.setAttribute("lang", "en");
+    document.documentElement.setAttribute("lang", lang);
+    // Always LTR — no RTL layout changes
     document.documentElement.setAttribute("dir", "ltr");
-  }, []);
+  }, [lang]);
 
   const value = useMemo(
     () => ({
-      lang: "en",
-      setLang: () => {},
-      t: (key, fallback) => en[key] ?? fallback ?? key,
+      lang,
+      setLang,
+      t: (key, fallback) => STRINGS[lang]?.[key] ?? en[key] ?? fallback ?? key,
     }),
-    [],
+    [lang]
   );
+
   return <I18nCtx.Provider value={value}>{children}</I18nCtx.Provider>;
 }
 

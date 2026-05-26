@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../../lib/api";
 import { Card, BloodPill, Badge, PageHeader, Button, LoadingBlock } from "../../components/UI";
@@ -6,9 +6,11 @@ import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
 import { useAuth } from "../../lib/auth";
 import { fmtDate, fmtDateTime } from "../../lib/format";
+import UrgencyBadge from "../../components/UrgencyBadge";
 
 const TABS = [
   { key: "overview",   tk: "pd_tab_overview" },
+  { key: "notes",      tk: "pd_tab_notes" },
   { key: "labs",       tk: "pd_tab_labs" },
   { key: "imaging",    tk: "pd_tab_imaging" },
   { key: "documents",  tk: "pd_tab_documents" },
@@ -232,7 +234,32 @@ export default function PatientDetail() {
             {String(donorStatus).replace(/_/g, " ")}
           </Badge>
         </Card>
+        <Card padded>
+          <p className="text-xs uppercase tracking-wider text-muted mb-2">Urgency</p>
+          <UrgencyBadge urgency={patient.urgency} size="md" />
+        </Card>
       </div>
+
+      {/* Critical urgency alert banner */}
+      {(patient.urgency === "critical" || patient.critical_notes_count > 0) && (
+        <div className="flex items-start gap-3 rounded-2xl border px-5 py-4 mb-4
+          border-[color-mix(in_oklch,var(--color-danger)_30%,transparent)]
+          bg-[color-mix(in_oklch,var(--color-danger)_10%,var(--color-surface))]
+          text-[var(--color-danger)]">
+          <span className="animate-pulse mt-0.5 shrink-0 w-2.5 h-2.5 rounded-full bg-[var(--color-danger)]" />
+          <div>
+            <p className="font-semibold text-sm leading-none">Critical Urgency Patient</p>
+            <p className="text-xs mt-1 opacity-80">
+              {patient.urgency === "critical" ? "This patient is flagged as critical urgency. " : ""}
+              {patient.critical_notes_count > 0 ? `${patient.critical_notes_count} critical clinical note(s) on file — review immediately.` : ""}
+            </p>
+          </div>
+          <button onClick={() => setTab("notes")}
+            className="ml-auto text-xs font-semibold underline underline-offset-2 shrink-0">
+            View Notes
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-2 mb-4">
         {TABS.map((tb) => (
@@ -295,6 +322,10 @@ export default function PatientDetail() {
             )}
           </Card>
         </div>
+      )}
+
+      {tab === "notes" && (
+        <ClinicalNotesPanel patientId={id} user={user} />
       )}
 
       {tab === "labs" && <DocList docs={labDocs} emptyKey="pd_empty_labs" />}
@@ -493,6 +524,164 @@ function DocList({ docs, emptyKey }) {
           </li>
         ))}
       </ul>
+    </Card>
+  );
+}
+
+// ── Clinical Notes Panel ──────────────────────────────────────────────────────
+
+const NOTE_KIND_LABELS = {
+  general:        "General",
+  progress:       "Progress Note",
+  procedure:      "Procedure",
+  critical_alert: "Critical Alert",
+  followup:       "Follow-up",
+};
+
+const WRITER_ROLES = new Set([
+  "DOCTOR", "NURSE", "RADIOLOGIST", "NEUROLOGIST", "HOSPITAL_COORDINATOR", "MOH",
+]);
+
+function ClinicalNotesPanel({ patientId, user }) {
+  const [notes, setNotes]   = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError]   = useState("");
+  const [form, setForm]     = useState({ kind: "general", body: "", is_critical: false });
+  const [showForm, setShowForm] = useState(false);
+
+  const load = useCallback(() => {
+    setLoading(true);
+    api.get(`/patients/${patientId}/notes/`)
+      .then(r => setNotes(r.data))
+      .catch(() => setError("Failed to load notes."))
+      .finally(() => setLoading(false));
+  }, [patientId]);
+
+  useEffect(() => { load(); }, [load]);
+
+  async function submit(e) {
+    e.preventDefault();
+    if (!form.body.trim()) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      await api.post(`/patients/${patientId}/notes/`, form);
+      setForm({ kind: "general", body: "", is_critical: false });
+      setShowForm(false);
+      load();
+    } catch (ex) {
+      setError(ex?.response?.data?.detail ?? "Failed to save note.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const canWrite = user && WRITER_ROLES.has(user.role);
+
+  function fmtTs(ts) {
+    if (!ts) return "—";
+    return new Date(ts).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+  }
+
+  return (
+    <Card padded>
+      <div className="flex items-center justify-between mb-4">
+        <h3 className="font-semibold">Clinical Notes</h3>
+        {canWrite && !showForm && (
+          <button onClick={() => setShowForm(true)}
+            className="rounded-xl px-4 py-2 text-sm font-medium
+              bg-[var(--color-primary)] text-[var(--color-primary-fg)] hover:opacity-90 transition">
+            + Add Note
+          </button>
+        )}
+      </div>
+
+      {/* New note form */}
+      {showForm && canWrite && (
+        <form onSubmit={submit} className="mb-6 rounded-2xl border border-border bg-elevated p-5 space-y-3">
+          <div className="flex flex-wrap gap-3">
+            <select
+              className="text-sm rounded-xl border border-border bg-surface px-3 py-2"
+              value={form.kind}
+              onChange={e => setForm(f => ({ ...f, kind: e.target.value }))}
+            >
+              {Object.entries(NOTE_KIND_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
+            </select>
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                className="!w-4 !h-4 !p-0 !m-0 accent-[var(--color-danger)]"
+                checked={form.is_critical}
+                onChange={e => setForm(f => ({ ...f, is_critical: e.target.checked }))}
+              />
+              <span className="text-[var(--color-danger)] font-medium">Mark as Critical</span>
+            </label>
+          </div>
+          <textarea
+            className="w-full min-h-[100px] rounded-xl border border-border bg-surface px-3 py-2 text-sm"
+            placeholder="Write clinical note here…"
+            value={form.body}
+            onChange={e => setForm(f => ({ ...f, body: e.target.value }))}
+            required
+          />
+          {error && <p className="text-sm text-[var(--color-danger)]">{error}</p>}
+          <div className="flex gap-2">
+            <button type="submit" disabled={submitting}
+              className="rounded-xl px-5 py-2 text-sm font-semibold disabled:opacity-50
+                bg-[var(--color-primary)] text-[var(--color-primary-fg)] hover:opacity-90 transition">
+              {submitting ? "Saving…" : "Save Note"}
+            </button>
+            <button type="button" onClick={() => setShowForm(false)}
+              className="rounded-xl px-5 py-2 text-sm border border-border hover:bg-bg transition">
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Notes list */}
+      {loading ? (
+        <p className="text-sm text-muted text-center py-8">Loading notes…</p>
+      ) : notes.length === 0 ? (
+        <p className="text-sm text-muted text-center py-8">No clinical notes on file.</p>
+      ) : (
+        <div className="space-y-3">
+          {notes.map(note => (
+            <div key={note.id}
+              className={`rounded-2xl border p-4 ${
+                note.is_critical
+                  ? "border-[color-mix(in_oklch,var(--color-danger)_35%,transparent)] bg-[color-mix(in_oklch,var(--color-danger)_8%,var(--color-surface))]"
+                  : "border-border bg-surface"
+              }`}>
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {note.is_critical && (
+                    <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.65rem]
+                      font-semibold bg-[color-mix(in_oklch,var(--color-danger)_18%,var(--color-surface))]
+                      text-[var(--color-danger)] border border-[color-mix(in_oklch,var(--color-danger)_30%,transparent)]">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-danger)] animate-pulse" />
+                      CRITICAL
+                    </span>
+                  )}
+                  <span className="text-xs text-muted border border-border rounded-full px-2 py-0.5">
+                    {NOTE_KIND_LABELS[note.kind] ?? note.kind}
+                  </span>
+                </div>
+                <span className="text-[0.65rem] text-muted mono whitespace-nowrap shrink-0">
+                  {fmtTs(note.created_at)}
+                </span>
+              </div>
+              <p className="mt-2 text-sm leading-relaxed">{note.body}</p>
+              <p className="mt-2 text-[0.65rem] text-muted">
+                By {note.author_name ?? "Unknown"} · {note.author_role ?? ""}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
     </Card>
   );
 }

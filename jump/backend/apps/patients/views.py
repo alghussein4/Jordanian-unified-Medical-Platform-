@@ -1,13 +1,16 @@
 from rest_framework import viewsets, generics
 from rest_framework.decorators import action
+from rest_framework.generics import get_object_or_404
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied, NotFound
 
 from apps.common.permissions import IsMoh, IsHospitalStaff, IsPatient
+from apps.common.audit import record
 from apps.records.models import ExtractedField
-from .models import Patient, MedicalHistoryEntry, Relative
+from .models import ClinicalNote, Patient, MedicalHistoryEntry, Relative
 from .serializers import (
+    ClinicalNoteSerializer,
     PatientSerializer,
     MedicalHistoryEntrySerializer,
     PatientPortalSerializer,
@@ -15,6 +18,20 @@ from .serializers import (
     RelativeSerializer,
     HospitalSimpleSerializer,
 )
+
+NOTES_WRITER_ROLES = {
+    "DOCTOR", "NURSE", "RADIOLOGIST", "NEUROLOGIST", "HOSPITAL_COORDINATOR", "MOH",
+}
+
+# Only clinical/coordination roles may change triage urgency. Lab techs,
+# radiologists, neurologists do NOT set triage priority (they can write notes
+# / report findings, but the urgency flag drives the critical-alert banner
+# and case prioritisation, so it stays with bedside clinicians + coordinators).
+URGENCY_WRITER_ROLES = {"DOCTOR", "NURSE", "HOSPITAL_COORDINATOR", "MOH"}
+
+# Note kinds that are clinician-internal and must NOT be surfaced to the
+# patient themselves via the patient-portal view of their own notes.
+PATIENT_HIDDEN_NOTE_KINDS = {"critical_alert"}
 
 
 class IsMohOrHospitalStaff(IsAuthenticated):
@@ -61,7 +78,28 @@ class PatientViewSet(viewsets.ModelViewSet):
     def update(self, request, *args, **kwargs):
         patient = self.get_object()
         self._assert_same_hospital(patient)
-        return super().update(request, *args, **kwargs)
+        # Triage urgency drives the critical-alert banner; only bedside
+        # clinicians and coordinators (not lab techs / radiologists /
+        # neurologists) may change it. Audit every actual change.
+        old_urgency = patient.urgency
+        wants_urgency_change = (
+            "urgency" in request.data
+            and request.data.get("urgency") != old_urgency
+        )
+        if wants_urgency_change and request.user.role not in URGENCY_WRITER_ROLES:
+            raise PermissionDenied(
+                "Your role is not permitted to change patient urgency."
+            )
+        response = super().update(request, *args, **kwargs)
+        if wants_urgency_change:
+            patient.refresh_from_db(fields=["urgency"])
+            if patient.urgency != old_urgency:
+                record(
+                    request, "patient.urgency.update", "patient", patient.id,
+                    before={"urgency": old_urgency},
+                    after={"urgency": patient.urgency},
+                )
+        return response
 
     def destroy(self, request, *args, **kwargs):
         patient = self.get_object()
@@ -163,3 +201,42 @@ class MyRelativesView(_PatientPortalBase, generics.ListAPIView):
 
     def get_queryset(self):
         return Relative.objects.filter(patient=self._get_patient())
+
+
+# ── Clinical Notes ────────────────────────────────────────────────────────────
+
+class ClinicalNoteListCreateView(generics.ListCreateAPIView):
+    serializer_class = ClinicalNoteSerializer
+    permission_classes = [IsAuthenticated]
+
+    def _get_patient(self):
+        user = self.request.user
+        patient = get_object_or_404(Patient, pk=self.kwargs["patient_pk"])
+        if user.role == "PATIENT":
+            own = getattr(user, "patient_record", None)
+            if not own or own.id != patient.id:
+                raise PermissionDenied("You can only view your own notes.")
+        elif user.role != "MOH":
+            if patient.hospital_id != user.hospital_id:
+                raise PermissionDenied("Access denied.")
+        return patient
+
+    def get_queryset(self):
+        qs = ClinicalNote.objects.filter(patient=self._get_patient()).select_related("author")
+        # Hide clinician-internal note kinds (critical_alert) from the patient
+        # themselves — they're meant for internal escalation, not direct
+        # disclosure. Hospital staff and MOH continue to see all notes.
+        if self.request.user.role == "PATIENT":
+            qs = qs.exclude(kind__in=PATIENT_HIDDEN_NOTE_KINDS)
+        return qs
+
+    def perform_create(self, serializer):
+        user = self.request.user
+        if user.role not in NOTES_WRITER_ROLES:
+            raise PermissionDenied("Only medical staff can create notes.")
+        patient = self._get_patient()
+        note = serializer.save(patient=patient, author=user)
+        record(
+            self.request, "note.create", "ClinicalNote", note.id,
+            after={"kind": note.kind, "is_critical": note.is_critical, "patient_id": patient.id},
+        )

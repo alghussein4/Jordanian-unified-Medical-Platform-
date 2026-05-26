@@ -28,6 +28,20 @@ RELATIONSHIP_CHOICES = (
     ("other", "Other"),
 )
 
+URGENCY_CHOICES = (
+    ("routine", "Routine"),
+    ("urgent", "Urgent"),
+    ("critical", "Critical"),
+)
+
+NOTE_KIND_CHOICES = (
+    ("general", "General"),
+    ("progress", "Progress Note"),
+    ("procedure", "Procedure"),
+    ("critical_alert", "Critical Alert"),
+    ("followup", "Follow-up"),
+)
+
 
 class Patient(models.Model):
     user = models.OneToOneField(
@@ -80,10 +94,16 @@ class Patient(models.Model):
         null=True, blank=True,
         related_name="brain_death_assignments_as_n2",
     )
+    urgency = models.CharField(
+        max_length=10, choices=URGENCY_CHOICES, default="routine"
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["urgency"], name="patient_urgency_idx"),
+        ]
 
     def __str__(self):
         return f"{self.full_name_en} ({self.national_id})"
@@ -101,6 +121,32 @@ class MedicalHistoryEntry(models.Model):
 
     class Meta:
         ordering = ["-recorded_at"]
+
+
+class ClinicalNote(models.Model):
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name="clinical_notes")
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
+        related_name="authored_notes",
+    )
+    kind = models.CharField(max_length=16, choices=NOTE_KIND_CHOICES, default="general")
+    body = models.TextField()
+    is_critical = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(
+                fields=["patient", "-created_at"],
+                name="clinnote_patient_created_idx",
+            ),
+            models.Index(fields=["is_critical"], name="clinnote_is_critical_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.kind} — {self.patient}"
 
 
 class Relative(models.Model):

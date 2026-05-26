@@ -12,6 +12,7 @@ const HOSPITAL_ITEMS = [
   { to: "/app/donors",        icon: Icon.Donor,        tkey: "nav_donors" },
   { to: "/app/living-donors", icon: Icon.Donor,        tkey: "nav_living_donors" },
   { to: "/app/labs",          icon: Icon.Beaker,       tkey: "nav_capacity" },
+  { to: "/app/activity",      icon: Icon.Check,        tkey: "nav_activity_log" },
 ];
 
 const MOH_ITEMS = [
@@ -19,6 +20,7 @@ const MOH_ITEMS = [
   { to: "/app/coordination",  icon: Icon.Coord,        tkey: "nav_coordination" },
   { to: "/app/surveillance",  icon: Icon.Map,          tkey: "nav_surveillance" },
   { to: "/app/users",         icon: Icon.Users,        tkey: "nav_users" },
+  { to: "/app/activity",      icon: Icon.Check,        tkey: "nav_activity_log" },
 ];
 
 const PATIENT_ITEMS = [

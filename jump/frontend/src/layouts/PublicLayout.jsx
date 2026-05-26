@@ -17,6 +17,9 @@ export function PublicLayout() {
             <Link className="hidden md:inline text-sm hover:text-[var(--color-primary)] mx-2" to="/faq">
               {t("portal_faq_title")}
             </Link>
+            <Link className="hidden md:inline text-sm hover:text-[var(--color-primary)] mx-2" to="/awareness">
+              Organ Donation
+            </Link>
             <Link className="hidden md:inline text-sm hover:text-[var(--color-primary)] mx-2" to="/">
               {t("login_btn")}
             </Link>

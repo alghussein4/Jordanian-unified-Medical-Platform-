@@ -20,7 +20,7 @@ from apps.coordination.models import (
     LivingDonorWorkup,
 )
 from apps.notifications.models import NotificationLog
-from apps.patients.models import Patient
+from apps.patients.models import ClinicalNote, Patient
 
 DEMO_PASSWORD = "JumpDemo!2026"
 
@@ -80,6 +80,13 @@ def _doctor():
 
 class Command(BaseCommand):
     help = "Seed Round-2 demo data (idempotent)."
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--with-notes",
+            action="store_true",
+            help="Also seed demo clinical notes and patient urgency flags.",
+        )
 
     @transaction.atomic
     # pylint: disable=unused-argument,too-many-branches,too-many-statements
@@ -240,6 +247,10 @@ class Command(BaseCommand):
                 )
             self.stdout.write(f"  notifications  ensured 5 samples for {doctor.email}")
 
+        # ── 6) Optional: demo clinical notes + urgency flags ──────────────
+        if opts.get("with_notes"):
+            self._seed_clinical_notes()
+
         self.stdout.write(self.style.SUCCESS("Round-2 demo seed complete."))
 
     # ------------------------------------------------------------------
@@ -276,4 +287,66 @@ class Command(BaseCommand):
             )
         self.stdout.write(
             f"  living-donor {'+' if created else '~'} app#{app.id} donor#{donor.id} → recipient#{recipient.id} ({status})"
+        )
+
+    # ------------------------------------------------------------------
+    def _seed_clinical_notes(self):
+        """Seed demo clinical notes and patient urgency flags (idempotent)."""
+        doctor = _doctor()
+        if not doctor:
+            self.stdout.write("  notes  skipped (no doctor)")
+            return
+
+        patients = list(Patient.objects.order_by("id")[:8])
+        if len(patients) < 4:
+            self.stdout.write("  notes  skipped (need ≥4 patients)")
+            return
+
+        # Urgency flags on the first four patients.
+        urgency_map = {0: "critical", 1: "urgent", 2: "critical", 3: "urgent"}
+        for idx, level in urgency_map.items():
+            if idx < len(patients):
+                patients[idx].urgency = level
+                patients[idx].save(update_fields=["urgency"])
+
+        notes_data = [
+            (0, "critical_alert", True,
+             "CRITICAL: Acute kidney rejection episode. Creatinine elevated to 8.2 mg/dL. Immediate nephrology consult ordered."),
+            (0, "progress", False,
+             "Patient stabilized post-dialysis. Blood pressure 135/85. Monitoring hourly."),
+            (1, "general", False,
+             "Routine follow-up. Patient reports mild fatigue. Labs within acceptable range."),
+            (1, "procedure", False,
+             "Central line placement completed. No complications. Site clean and dry."),
+            (2, "critical_alert", True,
+             "CRITICAL: MELD score deteriorated to 38. Status 1A criteria met. MoH notified for emergency liver allocation."),
+            (2, "progress", False,
+             "Liver function deteriorating. Bilirubin 12.4 mg/dL. Encephalopathy grade II observed."),
+            (3, "general", False,
+             "Post-transplant day 14. Tacrolimus levels therapeutic. Minor rejection markers under surveillance."),
+            (4, "general", False,
+             "New admission. History of Type 2 diabetes and hypertension. Nephrology referral pending."),
+            (5, "followup", False,
+             "Follow-up after imaging. CT shows stable lesion. No intervention required at this time."),
+            (6, "procedure", False,
+             "Kidney biopsy completed. Awaiting pathology results. Patient comfortable and stable."),
+            (7, "general", False,
+             "Discharge planning initiated. Patient recovering well. Home medications reconciled with pharmacy."),
+        ]
+
+        created = 0
+        for idx, kind, is_critical, body in notes_data:
+            if idx >= len(patients):
+                continue
+            _, made = ClinicalNote.objects.get_or_create(
+                patient=patients[idx],
+                kind=kind,
+                body=body,
+                defaults={"author": doctor, "is_critical": is_critical},
+            )
+            if made:
+                created += 1
+        self.stdout.write(
+            f"  notes  +{created} clinical notes; urgency set on "
+            f"{min(len(urgency_map), len(patients))} patients"
         )
