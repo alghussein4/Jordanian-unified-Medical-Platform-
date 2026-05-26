@@ -63,6 +63,14 @@ environment whenever you change the alert thresholds, the metric
 labels, or the on-call routing — and at least once per quarter so the
 runbook stays honest.
 
+**Scheduling and ownership** — the drill is bound to the on-call
+rotation, not to good intentions. See
+[`ONCALL_HANDOVER.md`](./ONCALL_HANDOVER.md) for who owns the next
+run, when it is due, and how it gets reviewed at every weekly
+handover. **Results are logged in [`drill_log.md`](./drill_log.md)**
+(newest entry on top, template at the top of the file). A drill that
+was not logged did not happen.
+
 ### Tooling
 
 `apps.common.management.commands.force_audit_failure` is a Django
@@ -127,6 +135,58 @@ production — it drops audit rows by design.
    on-call log. If anything did not behave as documented above, fix
    the rule / panel / routing before the next prod incident does it
    for you.
+
+## Staging canary
+
+The quarterly drill catches routing, dashboard, resolve behaviour,
+and human muscle memory. It does **not** catch silent threshold
+drift — e.g. someone bumps `> 0` to `> 0.5` in a refactor and the
+warning rule never fires again. To close that gap without waiting up
+to a quarter, run a nightly canary in **staging only** that drives
+the warning threshold and asserts the alert fires within the
+documented window.
+
+The canary is a Celery Beat entry (staging settings only — never
+register it in prod settings, the command drops audit rows):
+
+```python
+# jump/settings_staging.py
+from celery.schedules import crontab
+
+CELERY_BEAT_SCHEDULE = {
+    **CELERY_BEAT_SCHEDULE,
+    "audit-alert-canary": {
+        "task": "apps.common.tasks.run_audit_alert_canary",
+        # 03:17 nightly — off-hours, off the top of the hour to
+        # avoid colliding with other scheduled jobs.
+        "schedule": crontab(hour=3, minute=17),
+    },
+}
+```
+
+The task wraps `force_audit_failure` with the warning-variant
+arguments and then polls the Alertmanager API for an active
+`AuditRecordFailuresWarning` alert with
+`action="canary.warning"`. Pass criteria:
+
+- Alert appears in Alertmanager within **15 minutes** of the first
+  failure (5m rate window + 10m `for:`, plus 0–30s evaluation
+  jitter).
+- Alert payload labels include `action="canary.warning"`,
+  `entity_type="CanaryEntity"`, `severity="warning"`.
+- Alert resolves within **10 minutes** of the last failure (5m rate
+  window draining + evaluation jitter).
+
+If any assertion fails the task pages the on-call drill channel
+(not the real pager — this is staging) with the failing assertion
+and a link to the staging Alertmanager. A canary failure is a
+"run the full drill before the next prod deploy of alert config"
+trigger, and the page is logged as a `canary failure follow-up`
+entry in [`drill_log.md`](./drill_log.md).
+
+Use `action="canary.warning"` / `entity_type="CanaryEntity"` (not
+the `drill.*` labels) so canary noise is trivially filterable out of
+the dashboard and the drill log.
 
 ## Auth note
 
