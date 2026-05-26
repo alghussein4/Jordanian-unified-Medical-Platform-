@@ -37,3 +37,18 @@ audit_canary_webhook_failures_total = Counter(
     "failure notification to the drill-channel webhook.",
     labelnames=("alert_name", "severity"),
 )
+
+# Secondary escalation path for the staging Alertmanager uptime probe.
+# The probe's primary failure channel is a POST to STAGING_DRILL_WEBHOOK_URL
+# after N consecutive probe failures, but if that webhook itself is broken
+# (DNS error, 5xx, wrong URL) ops would never learn the dependency went
+# silent. Incrementing this counter on every probe-webhook delivery failure
+# means the same Prometheus scrape that already collects
+# audit_record_failures_total will also surface "Alertmanager probe AND
+# drill webhook are both broken" — i.e. the worst-case correlated outage.
+staging_alertmanager_probe_webhook_failures_total = Counter(
+    "staging_alertmanager_probe_webhook_failures_total",
+    "Number of times the staging Alertmanager uptime probe failed to "
+    "deliver its dependency-unavailable notification to the drill-channel "
+    "webhook.",
+)

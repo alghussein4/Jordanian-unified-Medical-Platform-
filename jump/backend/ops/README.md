@@ -328,6 +328,57 @@ to the drill channel. To suppress that during a planned window:
    [`drill_log.md`](./drill_log.md) under a
    `canary silenced for maintenance` entry.
 
+### Staging Alertmanager uptime probe
+
+The two nightly canaries and the routing check above all assume the
+staging Alertmanager is reachable on the schedule they run. If staging
+Alertmanager itself goes silent for days (network change, cert expiry,
+upgrade gone wrong) all three of them fail closed to the drill channel
+with their own messages — which is correct, but indistinguishable from
+a real alert-rule / routing regression and produces up to three
+duplicated drill-channel posts per night for one root cause. The drill
+channel also can't tell you anything if the drill webhook itself is
+the broken piece.
+
+To close that gap, `apps.common.tasks.probe_staging_alertmanager` runs
+on its own Beat schedule every **15 minutes** (registered in
+`jump/settings_staging.py` as `staging-alertmanager-probe`,
+independent of the canary and the routing-check entries on purpose):
+
+- Probes `GET /api/v2/status` on the staging Alertmanager and treats
+  any non-2xx, network error, non-JSON response, or response missing
+  the `config` block as a failure. A half-up Alertmanager is NOT
+  considered healthy.
+- Tracks consecutive failures in the shared Django cache (Redis), so
+  the streak survives Celery worker restarts.
+- After `STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD` consecutive
+  failures (default `3` → ~45 minutes of sustained outage at the
+  15-minute cadence) posts a distinct **"Staging Alertmanager
+  dependency UNAVAILABLE"** message to the drill channel — worded
+  differently from the canary / routing-check failure messages so on-
+  call can tell at a glance which of "Alertmanager is down" vs.
+  "Alertmanager is up but routing regressed" vs. "rule fired late" is
+  happening.
+- Re-posts every additional `STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD`
+  consecutive failures (so a multi-day outage produces a steady low-
+  volume signal — at threshold=3 / cadence=15m, one post per ~45m of
+  continued outage) and resets the streak on the first successful
+  probe.
+- Bumps `staging_alertmanager_probe_webhook_failures_total` on
+  drill-channel POST errors so the worst-case correlated outage
+  (Alertmanager down AND drill webhook broken) still leaves a
+  Prometheus-scraped trail. This is the case where the drill webhook
+  is the broken piece — the probe still records the streak even if
+  it can't post.
+
+Override `STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD` in the staging
+environment to tune the noise/latency tradeoff. Pausing the canary
+Beat entries for planned maintenance does NOT pause this probe — that
+is the point. To suppress the probe during a known maintenance window,
+either pause its Beat entry alongside the canary entries (and log it
+in `drill_log.md` under a `probe paused for maintenance` entry) or
+raise the threshold for the duration of the window.
+
 ## Auth note
 
 `/api/v1/metrics` is unauthenticated by design (see

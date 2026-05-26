@@ -47,7 +47,11 @@ from apps.common.alertmanager_routing import (
     PAGE_CANARY_ALERT_LABELS,
     check_page_canary_routing,
 )
-from apps.common.metrics import audit_canary_webhook_failures_total
+from apps.common.metrics import (
+    audit_canary_webhook_failures_total,
+    staging_alertmanager_probe_webhook_failures_total,
+)
+from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
 
@@ -838,4 +842,186 @@ def check_audit_page_canary_routing() -> str:
         "page-canary routing check passed: receivers=%r expected=%r",
         receivers, expected,
     )
+    return "ok"
+
+
+# ── Staging Alertmanager uptime probe ─────────────────────────────────────
+# The two nightly canaries and the routing check all assume the staging
+# Alertmanager is reachable on the schedule they run. If staging
+# Alertmanager itself goes silent for days (network change, cert expiry,
+# upgrade gone wrong) all three of them fail closed to the drill channel
+# with their own messages — which is correct, but indistinguishable from
+# a real alert-rule / routing regression and produces up to three
+# duplicated drill-channel posts per night for a single root cause.
+#
+# This probe runs on a much shorter cadence than any of those tasks,
+# tracks consecutive failures in the shared Django cache (so the streak
+# survives Celery worker restarts), and only posts a distinct
+# "Alertmanager dependency unavailable" message to the drill channel
+# after STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD consecutive
+# failures. Subsequent re-posts are throttled to once per threshold of
+# additional consecutive failures, so a multi-day outage produces a
+# steady low-volume signal instead of a per-run flood.
+#
+# Independent of the canaries and the routing check on purpose: a single
+# Alertmanager outage should produce ONE escalation surface here, plus
+# whatever the canaries surface on their own much slower cadence.
+
+_PROBE_FAILURE_STREAK_CACHE_KEY = "staging_alertmanager_probe:consecutive_failures"
+# Cache TTL: long enough that a streak survives across the probe cadence
+# even under cache pressure, but short enough that a forgotten/abandoned
+# streak (e.g. probe Beat entry removed) eventually clears on its own.
+_PROBE_STREAK_TTL_SECONDS = 7 * 24 * 60 * 60
+
+
+def _probe_failure_threshold() -> int:
+    """Consecutive-failure count before the probe posts to the drill channel.
+
+    Configurable via ``STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD``
+    in the staging settings module. Defaults to 3 so that a probe run
+    every 15 minutes only escalates after ~45 minutes of sustained
+    unavailability — well below the canary cadences (hours) and well
+    above transient network blips (single-run timeouts).
+    """
+    raw = getattr(settings, "STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD", 3)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = 3
+    return max(1, value)
+
+
+def _probe_alertmanager_status() -> None:
+    """Probe Alertmanager's /api/v2/status. Raises on any failure.
+
+    A successful probe is defined as a 2xx response with a JSON body
+    that includes a ``config`` block — same shape the routing check
+    already relies on. Anything else (network error, non-2xx, non-JSON,
+    missing ``config``) is treated as "dependency unavailable" so a
+    half-up Alertmanager (responding but not serving config) is not
+    silently treated as healthy.
+    """
+    base = _alertmanager_base_url()
+    if not base:
+        raise RuntimeError(
+            "STAGING_ALERTMANAGER_URL is not configured; the uptime probe "
+            "cannot reach Alertmanager."
+        )
+    url = base.rstrip("/") + "/api/v2/status"
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(payload, dict) or "config" not in payload:
+        raise RuntimeError(
+            "Alertmanager /api/v2/status response missing 'config' block; "
+            "treating as unavailable."
+        )
+
+
+def _post_probe_failure(streak: int, threshold: int, last_error: str) -> None:
+    """POST the distinct "Alertmanager dependency unavailable" message.
+
+    Deliberately worded differently from the canary / routing-check
+    failure messages so an on-call lead skimming the drill channel can
+    tell at a glance which of "Alertmanager is down" vs. "Alertmanager
+    is up but routing regressed" vs. "rule fired late" is happening.
+
+    Bumps ``staging_alertmanager_probe_webhook_failures_total`` on
+    webhook delivery error so a correlated "Alertmanager down AND drill
+    webhook broken" outage still leaves a Prometheus-scraped trail.
+    """
+    base = (_alertmanager_base_url() or "").rstrip("/")
+    link = f"{base}/#/status" if base else "(STAGING_ALERTMANAGER_URL unset)"
+    message = (
+        f":warning: Staging Alertmanager dependency UNAVAILABLE "
+        f"(GET /api/v2/status failed {streak} consecutive probes, "
+        f"threshold={threshold}).\n"
+        f"Last error: {last_error}\n"
+        f"Staging Alertmanager: {link}\n"
+        f"This is NOT a canary / routing regression — the probe could not "
+        f"reach Alertmanager at all. Any 'canary did not appear' or "
+        f"'routing check failed:fetch' drill-channel posts during this "
+        f"window are downstream of the same outage. Investigate network "
+        f"/ cert / upgrade state before re-enabling the canaries' Beat "
+        f"entries. See ops/README.md → 'Staging Alertmanager uptime probe'."
+    )
+    logger.error(
+        "staging Alertmanager probe FAILED %d consecutive times "
+        "(threshold=%d): %s", streak, threshold, last_error,
+    )
+    webhook = _drill_webhook_url()
+    if not webhook:
+        logger.error(
+            "Staging Alertmanager probe streak crossed threshold but "
+            "STAGING_DRILL_WEBHOOK_URL is unset; message would have "
+            "been: %s", message,
+        )
+        return
+    body = json.dumps({"text": message}).encode("utf-8")
+    req = urllib.request.Request(
+        webhook,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
+    except (urllib.error.URLError, TimeoutError) as exc:
+        staging_alertmanager_probe_webhook_failures_total.inc()
+        logger.exception(
+            "Failed to post staging Alertmanager probe failure to drill "
+            "channel; incremented "
+            "staging_alertmanager_probe_webhook_failures_total so the "
+            "scrape-based alerting stack still surfaces this outage: %s",
+            exc,
+        )
+
+
+@shared_task(name="apps.common.tasks.probe_staging_alertmanager")
+def probe_staging_alertmanager() -> str:
+    """Probe staging Alertmanager and escalate after sustained outages.
+
+    Runs on a short cadence (see Beat schedule in
+    ``jump/settings_staging.py``). Tracks consecutive failures in the
+    Django cache so the streak survives Celery worker restarts. Posts
+    a distinct dependency-unavailable message to the drill channel
+    only after ``STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD``
+    consecutive failures, then re-posts every additional threshold-
+    worth of consecutive failures so a multi-day outage produces a
+    steady low-volume signal rather than a per-run flood.
+
+    On any successful probe the streak resets to zero.
+    """
+    threshold = _probe_failure_threshold()
+    try:
+        _probe_alertmanager_status()
+    except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError) as exc:
+        # ``cache.incr`` requires the key to already exist; seed it on
+        # the first failure of a streak.
+        try:
+            streak = cache.incr(_PROBE_FAILURE_STREAK_CACHE_KEY)
+        except ValueError:
+            streak = 1
+            cache.set(
+                _PROBE_FAILURE_STREAK_CACHE_KEY,
+                streak,
+                _PROBE_STREAK_TTL_SECONDS,
+            )
+        logger.warning(
+            "staging Alertmanager probe failed (streak=%d, threshold=%d): %s",
+            streak, threshold, exc,
+        )
+        # Post when first crossing the threshold, then once every
+        # ``threshold`` consecutive failures after that. With cadence=15m
+        # and threshold=3 that is one post at ~45m of outage, then
+        # another at ~90m, ~135m, etc. — bounded volume regardless of
+        # how long Alertmanager stays down.
+        if streak >= threshold and streak % threshold == 0:
+            _post_probe_failure(streak, threshold, repr(exc))
+            return f"failed:posted:streak={streak}"
+        return f"failed:streak={streak}"
+
+    cache.delete(_PROBE_FAILURE_STREAK_CACHE_KEY)
+    logger.info("staging Alertmanager probe ok (streak reset)")
     return "ok"

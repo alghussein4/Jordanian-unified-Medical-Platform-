@@ -63,6 +63,22 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.common.tasks.check_audit_page_canary_routing",
         "schedule": crontab(hour=2, minute=17),
     },
+    # Staging Alertmanager uptime probe. Runs every 15 minutes, tracks
+    # consecutive failures in the Django cache, and posts a distinct
+    # "Alertmanager dependency unavailable" message to the drill channel
+    # only after STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD (default 3)
+    # consecutive failures — i.e. after ~45 minutes of sustained outage.
+    #
+    # Independent of the canaries and the routing check on purpose: when
+    # staging Alertmanager itself goes silent for days (network change,
+    # cert expiry, upgrade gone wrong) this is the ONE escalation surface
+    # that says "the dependency is down" rather than "the rule fired late"
+    # or "routing regressed". See ops/README.md → "Staging Alertmanager
+    # uptime probe".
+    "staging-alertmanager-probe": {
+        "task": "apps.common.tasks.probe_staging_alertmanager",
+        "schedule": crontab(minute="*/15"),
+    },
 }
 
 # Base URL of the staging Alertmanager the canary polls (e.g.
@@ -82,3 +98,15 @@ STAGING_DRILL_WEBHOOK_URL = os.environ.get("STAGING_DRILL_WEBHOOK_URL") or None
 # action=~"canary\..*" carve-out. Must match the ``receivers[].name``
 # entry in the staging Alertmanager config that fronts the drill channel.
 STAGING_DRILL_RECEIVER = os.environ.get("STAGING_DRILL_RECEIVER") or None
+
+# Number of consecutive failed probes of the staging Alertmanager (via
+# ``GET /api/v2/status``) before
+# ``apps.common.tasks.probe_staging_alertmanager`` posts a distinct
+# "Alertmanager dependency unavailable" message to the drill channel.
+# At the default 15-minute probe cadence the default of 3 corresponds to
+# ~45 minutes of sustained unavailability — long enough to ignore
+# transient network blips, short enough to surface a real outage well
+# before the next nightly canary run silently fails.
+STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD = int(
+    os.environ.get("STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD", "3")
+)
