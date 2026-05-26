@@ -49,3 +49,6 @@ replit.nix
 
 # Editor temp/swap variants
 .gitignore.*
+
+# Prometheus multiprocess runtime state
+jump/backend/.prometheus_multiproc/
