@@ -640,6 +640,113 @@ class MalformedConfigErrorLocationTests(SimpleTestCase):
         self.assertIn("no receiver", msg)
 
 
+class UnknownReceiverNameTests(SimpleTestCase):
+    """A route that resolves to a receiver name not declared in the
+    config's top-level ``receivers:`` list (e.g. a typo like
+    ``drill-chanel``) must be rejected by the simulator with the
+    offending route's location AND the bad receiver name in the
+    message — otherwise on-call has to grep ``receivers:`` by hand
+    after seeing only the much-later "wrong receiver" canary failure."""
+
+    def test_unknown_child_receiver_includes_location_and_name(self):
+        raw = (
+            "route:\n"                                  # L1
+            "  receiver: default\n"                     # L2
+            "  routes:\n"                               # L3
+            "    - matchers:\n"                         # L4  ← routes[0]: typo'd receiver
+            "        - 'action=~\"canary\\..*\"'\n"     # L5
+            "      receiver: drill-chanel\n"            # L6  ← missing 'n'
+            "    - match:\n"                            # L7
+            "        severity: page\n"                  # L8
+            "      receiver: oncall-pager\n"            # L9
+            "receivers:\n"                              # L10
+            "  - name: default\n"                       # L11
+            "  - name: drill-channel\n"                 # L12
+            "  - name: oncall-pager\n"                  # L13
+        )
+        config = alertmanager_routing.load_config_with_lines(raw)
+        with self.assertRaises(ValueError) as ctx:
+            resolve_dispatch(config, PAGE_CANARY_ALERT_LABELS)
+        msg = str(ctx.exception)
+        self.assertIn("routes[0]", msg)
+        self.assertIn("@ L4", msg)
+        self.assertIn("'drill-chanel'", msg)
+        self.assertIn("receivers", msg)
+
+    def test_unknown_root_receiver_includes_location_and_name(self):
+        raw = (
+            "route:\n"                          # L1
+            "  receiver: defualt\n"             # L2  ← typo'd root receiver
+            "  routes: []\n"                    # L3
+            "receivers:\n"                      # L4
+            "  - name: default\n"               # L5
+        )
+        config = alertmanager_routing.load_config_with_lines(raw)
+        with self.assertRaises(ValueError) as ctx:
+            resolve_dispatch(config, PAGE_CANARY_ALERT_LABELS)
+        msg = str(ctx.exception)
+        self.assertIn("root route", msg)
+        self.assertIn("@ L2", msg)
+        self.assertIn("'defualt'", msg)
+        self.assertIn("receivers", msg)
+
+    def test_known_receiver_with_receivers_list_present_passes(self):
+        """Sanity check: when the receivers list is present AND the
+        resolved name matches, the simulator must not raise — i.e.
+        the cross-check accepts the happy path, not just rejects."""
+        raw = (
+            "route:\n"
+            "  receiver: default\n"
+            "  routes:\n"
+            "    - matchers:\n"
+            "        - 'action=~\"canary\\..*\"'\n"
+            "      receiver: drill-channel\n"
+            "receivers:\n"
+            "  - name: default\n"
+            "  - name: drill-channel\n"
+        )
+        config = alertmanager_routing.load_config_with_lines(raw)
+        dispatches = resolve_dispatch(config, PAGE_CANARY_ALERT_LABELS)
+        self.assertEqual([d.receiver for d in dispatches], ["drill-channel"])
+
+
+class UnknownReceiverPostsLocationTests(SimpleTestCase):
+    """The ``except ValueError`` branch in
+    ``check_audit_page_canary_routing`` must surface the unknown-
+    receiver location + name verbatim in the drill-channel message,
+    just like the other malformed-config branches."""
+
+    @override_settings(
+        STAGING_ALERTMANAGER_URL="https://am.staging.example.com",
+        STAGING_DRILL_RECEIVER="drill-channel",
+        STAGING_DRILL_WEBHOOK_URL="https://hooks.example.com/drill",
+    )
+    def test_drill_channel_message_includes_unknown_receiver_name(self):
+        raw = (
+            "route:\n"                                  # L1
+            "  receiver: default\n"                     # L2
+            "  routes:\n"                               # L3
+            "    - matchers:\n"                         # L4  ← routes[0]
+            "        - 'action=~\"canary\\..*\"'\n"     # L5
+            "      receiver: drill-chanel\n"            # L6  ← typo
+            "receivers:\n"                              # L7
+            "  - name: default\n"                       # L8
+            "  - name: drill-channel\n"                 # L9
+        )
+        with patch.object(
+            tasks, "_fetch_alertmanager_config_yaml", return_value=raw
+        ), patch.object(tasks, "_post_drill_channel") as post:
+            result = tasks.check_audit_page_canary_routing()
+        self.assertEqual(result, "failed:simulator")
+        post.assert_called_once()
+        message = post.call_args.args[1]
+        self.assertIn("rejected by routing simulator", message)
+        self.assertIn("routes[0]", message)
+        self.assertIn("@ L4", message)
+        self.assertIn("'drill-chanel'", message)
+        self.assertNotIn("ValueError(", message)
+
+
 class RoutingSimulatorRejectionPostsLocationTests(SimpleTestCase):
     """The ``except ValueError`` branch in
     ``check_audit_page_canary_routing`` must surface the location

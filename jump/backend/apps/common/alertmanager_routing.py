@@ -264,6 +264,33 @@ def resolve_receivers(
     return [d.receiver for d in resolve_dispatch(config, labels)]
 
 
+def _declared_receiver_names(config: Mapping[str, Any]) -> frozenset[str]:
+    """Collect the set of receiver names declared at the config's top level.
+
+    Used by :func:`resolve_dispatch` to cross-check every resolved
+    receiver name against the config's ``receivers:`` list. A typo
+    like ``receiver: drill-chanel`` on an otherwise valid route would
+    otherwise resolve silently here and only fail much later, at the
+    canary's "wrong receiver" stage, with a message that doesn't say
+    "this receiver name isn't declared anywhere" — leaving on-call to
+    grep ``receivers:`` by hand to discover that.
+
+    Non-mapping entries and entries without a string ``name`` are
+    skipped rather than raised on: they're a separate malformation
+    that this helper is not the right place to police, and we'd
+    rather still validate the names we can see than fail closed on
+    the whole config because of one unrelated typo.
+    """
+    out: set[str] = set()
+    for entry in config.get("receivers") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        name = entry.get("name")
+        if isinstance(name, str):
+            out.add(name)
+    return frozenset(out)
+
+
 def resolve_dispatch(
     config: Mapping[str, Any], labels: Mapping[str, str]
 ) -> list[Dispatch]:
@@ -303,6 +330,28 @@ def resolve_dispatch(
             f"Alertmanager top-level route at {_route_location(root, None)} "
             "has no receiver; config is malformed."
         )
+    known_receivers = _declared_receiver_names(config)
+    # Only cross-check when the config actually declares a
+    # ``receivers:`` list. A config with no receivers section at all
+    # is a different kind of malformation (and is also what most
+    # programmatic/test callers pass in — they care about route-tree
+    # traversal only); failing closed on it here would convert every
+    # existing route-only test into a noisy receiver-name failure
+    # without surfacing the typo this check is meant to catch.
+    if known_receivers and own_receiver not in known_receivers:
+        # Cross-check the resolved receiver name against the config's
+        # top-level ``receivers:`` list. A typo here (e.g.
+        # ``receiver: drill-chanel``) would otherwise resolve silently
+        # and only surface much later, at the canary's "wrong receiver"
+        # stage, with a message that doesn't say "this name isn't
+        # declared anywhere" — leaving on-call to grep ``receivers:``
+        # by hand. Name the offender by location + receiver name so
+        # they can jump straight to the typo.
+        raise ValueError(
+            f"Alertmanager top-level route at {_route_location(root, None)} "
+            f"references receiver {own_receiver!r}, which is not declared "
+            f"in the config's top-level 'receivers:' list; config is malformed."
+        )
     root_step = MatchedRouteStep(
         index=None,
         matchers=_render_route_matchers(root),
@@ -310,7 +359,12 @@ def resolve_dispatch(
         line=_route_line(root),
     )
     return _dispatch(
-        root, labels, inherited_receiver=None, prefix=(root_step,), route_index=None
+        root,
+        labels,
+        inherited_receiver=None,
+        prefix=(root_step,),
+        route_index=None,
+        known_receivers=known_receivers,
     )
 
 
@@ -320,6 +374,7 @@ def _dispatch(
     inherited_receiver: str | None,
     prefix: tuple[MatchedRouteStep, ...],
     route_index: int | None,
+    known_receivers: frozenset[str] = frozenset(),
 ) -> list[Dispatch]:
     own_receiver = route.get("receiver") or inherited_receiver
     if own_receiver is None:
@@ -352,6 +407,27 @@ def _dispatch(
         if not is_match:
             continue
         child_receiver = child.get("receiver") or own_receiver
+        # Cross-check any receiver this child declares itself against
+        # the config's top-level ``receivers:`` list. Inherited
+        # receivers were already validated at the level they were
+        # declared, so we only check when the child sets ``receiver``
+        # locally — that's where a typo like ``drill-chanel`` would
+        # silently resolve and only blow up much later at the
+        # canary's "wrong receiver" stage. Name the offender by
+        # location + receiver name so on-call doesn't have to grep
+        # ``receivers:`` by hand to discover the typo.
+        own_child_receiver = child.get("receiver")
+        if (
+            own_child_receiver
+            and known_receivers
+            and own_child_receiver not in known_receivers
+        ):
+            raise ValueError(
+                f"Alertmanager route at {_route_location(child, idx)} "
+                f"references receiver {own_child_receiver!r}, which is not "
+                f"declared in the config's top-level 'receivers:' list; "
+                f"config is malformed."
+            )
         child_step = MatchedRouteStep(
             index=idx,
             matchers=_render_route_matchers(child),
@@ -365,6 +441,7 @@ def _dispatch(
                 inherited_receiver=own_receiver,
                 prefix=prefix + (child_step,),
                 route_index=idx,
+                known_receivers=known_receivers,
             )
         )
         if not bool(child.get("continue", False)):
