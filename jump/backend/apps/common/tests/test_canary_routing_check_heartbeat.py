@@ -32,6 +32,7 @@ from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 
 from apps.common import tasks
+from apps.common.metrics import routing_check_heartbeat_watchdog_runs_total
 
 
 _BASE_SETTINGS = dict(
@@ -176,6 +177,68 @@ class HeartbeatWatchdogTests(SimpleTestCase):
         self.assertEqual(actions_posted, {"canary.warning"})
         self.assertIn("posted=canary.warning", result)
         self.assertIn("throttled=canary.page", result)
+
+
+@override_settings(**_BASE_SETTINGS)
+class WatchdogOwnLivenessSignalTests(SimpleTestCase):
+    """The watchdog itself is just another Beat entry — if Beat stops
+    or the task raises before reaching its drill-channel post, the
+    watchdog goes silent and the routing checks become unmonitored
+    again with no signal at all. The external signal that proves the
+    watchdog is alive is ``routing_check_heartbeat_watchdog_runs_total``,
+    which Prometheus scrapes and an ``absent()``-style alert
+    (``RoutingCheckHeartbeatWatchdogAbsent``) pages on.
+
+    Pin two behaviours here:
+      - Every invocation increments the counter (so a healthy run is
+        observably alive to the scrape-based alerting stack).
+      - The increment happens BEFORE any cache lookup, so a broken
+        cache (the most likely cause of a mid-task exception) still
+        leaves a check-in trail. Without that ordering, the very
+        failure mode the absent() alert is supposed to catch would
+        silence both the drill-channel post AND the liveness signal.
+    """
+
+    def setUp(self):
+        _clear_heartbeat_cache()
+
+    def tearDown(self):
+        _clear_heartbeat_cache()
+
+    @staticmethod
+    def _counter_value() -> float:
+        # The counter has no labels, so a single sample carries the
+        # full value. We read directly off the collector rather than
+        # going through the /api/v1/metrics view so the test stays
+        # focused on the watchdog contract rather than the exposition
+        # endpoint's auth model.
+        for metric in routing_check_heartbeat_watchdog_runs_total.collect():
+            for sample in metric.samples:
+                if sample.name.endswith("_total"):
+                    return sample.value
+        return 0.0
+
+    def test_each_invocation_increments_the_liveness_counter(self):
+        before = self._counter_value()
+        tasks.check_canary_routing_check_heartbeat()
+        tasks.check_canary_routing_check_heartbeat()
+        self.assertEqual(self._counter_value() - before, 2.0)
+
+    def test_counter_increments_even_when_cache_lookup_raises(self):
+        # Simulate the "task raises before reaching its drill-channel
+        # post" failure mode by making the first cache.get blow up.
+        # The watchdog's drill-channel post is gated on the rest of
+        # the body running, so under this failure mode the ONLY
+        # remaining signal that the watchdog is alive is the
+        # Prometheus counter — which must therefore have been
+        # incremented before the cache lookup.
+        before = self._counter_value()
+        with patch.object(
+            tasks.cache, "get", side_effect=RuntimeError("redis down")
+        ):
+            with self.assertRaises(RuntimeError):
+                tasks.check_canary_routing_check_heartbeat()
+        self.assertEqual(self._counter_value() - before, 1.0)
 
 
 @override_settings(**_BASE_SETTINGS)

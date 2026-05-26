@@ -52,3 +52,28 @@ staging_alertmanager_probe_webhook_failures_total = Counter(
     "deliver its dependency-unavailable notification to the drill-channel "
     "webhook.",
 )
+
+# External liveness signal for the routing-check heartbeat watchdog.
+# The watchdog (``check_canary_routing_check_heartbeat``) protects the
+# two routing-check Beat entries from going silent, but the watchdog is
+# itself just another Beat entry — if Celery Beat stops, the staging
+# settings module fails to load, or the watchdog task raises before
+# reaching its drill-channel post, the watchdog itself goes silent and
+# the routing checks become unmonitored again with no signal at all
+# (the same gap the watchdog was added to close, one level up). The
+# watchdog increments this counter once per invocation, BEFORE any
+# branch that might raise, so the same Prometheus scrape that collects
+# audit_record_failures_total can carry an ``absent()``-style "watchdog
+# has not checked in" alert. The audit alerts rule file pairs this
+# counter with such an alert so a dead watchdog still pages — without
+# it, an on-call lead would have no way to distinguish "watchdog is
+# healthy and routing checks are fine" from "watchdog has been dead
+# for a week and we have no idea what the routing checks are doing".
+routing_check_heartbeat_watchdog_runs_total = Counter(
+    "routing_check_heartbeat_watchdog_runs_total",
+    "Number of times the routing-check heartbeat watchdog "
+    "(apps.common.tasks.check_canary_routing_check_heartbeat) has been "
+    "invoked. Used as an external liveness signal: an absent() alert "
+    "fires if this counter stops advancing, which means the watchdog "
+    "itself has gone silent and the routing checks are unmonitored.",
+)

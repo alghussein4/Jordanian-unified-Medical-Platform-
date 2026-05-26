@@ -54,6 +54,7 @@ from apps.common.alertmanager_routing import (
 )
 from apps.common.metrics import (
     audit_canary_webhook_failures_total,
+    routing_check_heartbeat_watchdog_runs_total,
     staging_alertmanager_probe_webhook_failures_total,
 )
 from django.core.cache import cache
@@ -1549,6 +1550,20 @@ def check_canary_routing_check_heartbeat() -> str:
     "everything healthy", "stale but throttled", and "stale and
     posted this run" without reading the logs.
     """
+    # External liveness signal FIRST, before any branch that could
+    # raise. The watchdog protects the routing checks from going
+    # silent, but the watchdog is itself just another Beat entry — if
+    # Beat is stopped, the staging settings module fails to load, or
+    # the body of this task raises, the watchdog goes silent and the
+    # routing checks become unmonitored again with no signal at all.
+    # The Prometheus alert in ops/prometheus/audit_alerts.yml
+    # (``RoutingCheckHeartbeatWatchdogAbsent``) fires when this
+    # counter stops advancing, which is the ONLY external signal that
+    # the watchdog itself is alive. Increment first so a mid-task
+    # exception still leaves a check-in trail; the watchdog's
+    # functional behaviour (post on stale checks) is allowed to fail
+    # without taking the liveness signal down with it.
+    routing_check_heartbeat_watchdog_runs_total.inc()
     max_age = _routing_check_max_age_seconds()
     now = int(time.time())
     stale: list[tuple[str, str, str, int | None, int | None]] = []

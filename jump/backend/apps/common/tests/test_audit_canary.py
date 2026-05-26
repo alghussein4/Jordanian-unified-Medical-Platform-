@@ -537,13 +537,33 @@ class RuleConformanceTests(SimpleTestCase):
         # If a new alert is added to the rule file, someone needs to
         # decide whether the canary should cover it too — fail here so
         # that decision is conscious rather than accidental.
+        #
+        # The audit canary's job is to prove the *audit-emission*
+        # alerts still fire end-to-end (emit → scrape → rule → route),
+        # so it only covers rules whose expression references
+        # ``audit_record_failures_total``. Watchdog-style liveness
+        # alerts (e.g. ``RoutingCheckHeartbeatWatchdogAbsent``, which
+        # alerts on an ``absent()`` of a counter the watchdog itself
+        # increments) are *external* signals about the alerting
+        # plumbing rather than rules a synthetic audit emission could
+        # exercise — they belong to a different test surface (the
+        # watchdog's own tests in
+        # ``test_canary_routing_check_heartbeat.py``) and would be a
+        # false positive for this coverage check. Filter to the
+        # emission rules so adding a future audit-emission rule still
+        # forces a conscious canary-spec decision.
+        emission_rules = {
+            name
+            for name, rule in self.rules_by_name.items()
+            if "audit_record_failures_total" in (rule.get("expr") or "")
+        }
         covered = {
             tasks._WARNING_CANARY.alert_name,
             tasks._PAGE_CANARY.alert_name,
         }
         self.assertEqual(
-            set(self.rules_by_name), covered,
-            f"Rule file alerts {set(self.rules_by_name)} do not match the "
+            emission_rules, covered,
+            f"Audit-emission rules {emission_rules} do not match the "
             f"alerts the canary covers {covered}. Add a canary spec (or "
             f"update this test) for the new rule.",
         )

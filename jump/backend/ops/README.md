@@ -457,6 +457,55 @@ channel when either check has gone silent:
   dead AND drill webhook is broken" outage still leaves a
   Prometheus-scraped trail.
 
+###### Watchdog's own liveness signal
+
+The watchdog closes the "routing check went silent" gap, but the
+watchdog is itself just another Beat entry. If Celery Beat stops,
+the staging settings module fails to load, or
+`check_canary_routing_check_heartbeat` raises before it reaches its
+drill-channel post, the *watchdog* goes silent — and at that point
+the routing checks are unmonitored again with no signal at all
+(the watchdog's drill-channel post is gated on the watchdog
+actually running). The watchdog's own drill-channel post cannot
+detect this for the same reason the routing checks couldn't detect
+their own silence: a check that lives inside the thing it watches
+cannot tell you the thing is dead.
+
+The external signal is a Prometheus counter, scraped on the same
+`/api/v1/metrics` endpoint that already carries
+`audit_record_failures_total`:
+
+- `routing_check_heartbeat_watchdog_runs_total` — incremented
+  **once per watchdog invocation**, as the first statement inside
+  the task body, *before* any cache lookup or settings read that
+  might raise. A mid-task exception therefore still leaves a
+  check-in trail; only "the task body did not run at all" (Beat
+  down, settings import failure, task raised at decoration time)
+  silences the counter.
+- The Prometheus alert
+  [`RoutingCheckHeartbeatWatchdogAbsent`](./prometheus/audit_alerts.yml)
+  fires when `absent(routing_check_heartbeat_watchdog_runs_total)`
+  is true or when `increase(...[3h]) == 0`. 3h is ~3x the hourly
+  Beat cadence (`:37` of every hour), so a single scrape blip or a
+  one-off missed run does not page; ~2 consecutive missed runs do.
+- Routes to the drill channel (same `severity: warning` /
+  `component: audit-trail` labels as the canary alerts) — a dead
+  watchdog is a drill-grade event, not a real on-call page.
+
+This is a **different** liveness signal from the routing-check
+liveness signal documented above:
+
+| Signal | What it proves is alive | Failure surface |
+| --- | --- | --- |
+| `audit_canary_routing_check:last_success:<action>` cache entry, polled by the watchdog | The routing check task itself ran successfully | Drill-channel post by the watchdog |
+| `routing_check_heartbeat_watchdog_runs_total` Prometheus counter, polled by Prometheus | The watchdog task itself ran at all | Prometheus `absent()` alert → drill channel |
+
+Pairing the two means a silent failure has to take down *both*
+Celery Beat AND the Prometheus scrape of the Django metrics
+endpoint before the routing checks become unmonitored without any
+signal — which is the same correlated-outage bar the metrics
+scraper's own check-in alert sets.
+
 Set `STAGING_DRILL_RECEIVER` in the staging environment to the
 Alertmanager `receivers[].name` entry that fronts the drill-channel
 webhook (the same receiver the manual `test matching tree` step

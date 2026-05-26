@@ -18,6 +18,47 @@ groups:
             dropped silently. See jump/backend/apps/common/AUDIT_METRICS.md.
           runbook: https://github.com/BasilH0/jump-jordanian-unified-medical-platform/blob/main/jump/backend/ops/runbooks/audit-trail-failures.md
 
+      # External liveness signal for the routing-check heartbeat
+      # watchdog. The watchdog
+      # (apps.common.tasks.check_canary_routing_check_heartbeat) is
+      # itself just another Celery Beat entry — if Beat stops, the
+      # staging settings module fails to load, or the task raises
+      # before reaching its drill-channel post, the watchdog goes
+      # silent and the routing checks become unmonitored again with
+      # no signal at all. The watchdog increments
+      # routing_check_heartbeat_watchdog_runs_total on every invocation
+      # (before any branch that might raise), so absent() / no-increase
+      # on this counter means the watchdog itself is dead. Window =
+      # 3h is ~3x the hourly Beat cadence (:37 of every hour) so a
+      # single missed run from a transient scrape blip does not page;
+      # ~2 consecutive missed runs do. Fires on the drill channel
+      # (same severity routing as the canary alerts) because a dead
+      # watchdog is itself a drill-grade event, not a real on-call
+      # page. See ops/README.md → "Routing-check heartbeat watchdog".
+      - alert: RoutingCheckHeartbeatWatchdogAbsent
+        expr: |
+          absent(routing_check_heartbeat_watchdog_runs_total{service="jump-backend"})
+            or (increase(routing_check_heartbeat_watchdog_runs_total{service="jump-backend"}[3h]) == 0)
+        for: 10m
+        labels:
+          severity: warning
+          service: jump-backend
+          component: audit-trail
+        annotations:
+          summary: "Routing-check heartbeat watchdog has not checked in"
+          description: |
+            routing_check_heartbeat_watchdog_runs_total has not
+            advanced in the last 3h (Beat cadence is hourly, so ~2
+            consecutive missed runs). The watchdog itself has gone
+            silent, which means the two routing-check Beat entries
+            it protects are now unmonitored — a route-config drift
+            would no longer be caught before the next nightly
+            canary run. Likely causes: Celery Beat is stopped, the
+            staging settings module failed to load, or the watchdog
+            task is raising before it can post. See ops/README.md →
+            "Routing-check heartbeat watchdog".
+          runbook: https://github.com/BasilH0/jump-jordanian-unified-medical-platform/blob/main/jump/backend/ops/runbooks/audit-trail-failures.md
+
       - alert: AuditRecordFailuresPage
         expr: sum by (action, entity_type) (rate(audit_record_failures_total{service="jump-backend"}[5m])) > 0.1
         for: 5m
