@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Validate the (alertname -> required-label-set) contract the staging
+audit canary depends on.
+
+``promtool check rules`` validates that ``audit_alerts.yml`` parses,
+but it does not enforce that each rule still carries the labels the
+canary's Alertmanager matcher relies on. If someone renames or drops
+``severity``, ``service`` or ``component`` on either audited rule, the
+file still lints clean but the canary silently stops matching.
+
+This script is a lightweight CI gate (PyYAML-only, no Django, no app
+imports) so it can run in the same job as ``promtool check rules``
+without dragging the full backend test environment in. The Django test
+``apps.common.tests.test_audit_alert_rule_labels`` provides the
+stronger version of the same check, sourcing the expected severity
+from the canary spec itself.
+
+Exit code: 0 on success, 1 on contract violation.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import yaml
+
+
+RULE_FILE = Path(__file__).resolve().parent / "audit_alerts.yml"
+
+EXPECTED_RULE_LABELS: dict[str, dict[str, str]] = {
+    "AuditRecordFailuresWarning": {
+        "severity": "warning",
+        "service": "jump-backend",
+        "component": "audit-trail",
+    },
+    "AuditRecordFailuresPage": {
+        "severity": "page",
+        "service": "jump-backend",
+        "component": "audit-trail",
+    },
+}
+
+
+def _load_rules_by_alertname(path: Path) -> dict[str, dict]:
+    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    rules: dict[str, dict] = {}
+    for group in doc.get("groups") or []:
+        for rule in group.get("rules") or []:
+            name = rule.get("alert")
+            if name:
+                rules[name] = rule
+    return rules
+
+
+def check(path: Path = RULE_FILE) -> list[str]:
+    rules = _load_rules_by_alertname(path)
+    errors: list[str] = []
+    for alertname, expected in EXPECTED_RULE_LABELS.items():
+        rule = rules.get(alertname)
+        if rule is None:
+            errors.append(
+                f"{path.name}: alert rule {alertname!r} is missing — the "
+                f"staging canary asserts on it. If renamed, update "
+                f"apps/common/tasks.py to mirror the new name."
+            )
+            continue
+        actual = dict(rule.get("labels") or {})
+        for key, want in expected.items():
+            if key not in actual:
+                errors.append(
+                    f"{path.name}: rule {alertname!r} is missing required "
+                    f"label {key!r} (expected {key}={want!r}). The canary's "
+                    f"Alertmanager matcher relies on it."
+                )
+            elif actual[key] != want:
+                errors.append(
+                    f"{path.name}: rule {alertname!r} has label "
+                    f"{key}={actual[key]!r}, but the canary asserts "
+                    f"{key}={want!r}. Update the rule or the canary so "
+                    f"they agree."
+                )
+    return errors
+
+
+def main() -> int:
+    errors = check()
+    if errors:
+        sys.stderr.write(
+            "Audit-alert label contract violated:\n"
+            + "".join(f"  - {e}\n" for e in errors)
+        )
+        return 1
+    print(
+        f"OK: {len(EXPECTED_RULE_LABELS)} audit alert rule(s) carry the "
+        f"label set the staging canary asserts on."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

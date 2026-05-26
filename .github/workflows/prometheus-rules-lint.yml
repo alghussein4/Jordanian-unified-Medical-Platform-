@@ -69,3 +69,21 @@ jobs:
           echo "Linting rule files:"
           printf '  %s\n' "${rule_files[@]}"
           promtool check rules "${rule_files[@]}"
+
+      - name: Set up Python for label-contract check
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyYAML
+        run: pip install "PyYAML==6.0.3"
+
+      - name: Check audit-alert label contract
+        # promtool only validates that the rule file parses. The staging
+        # canary in apps/common/tasks.py additionally relies on each
+        # audited rule emitting a specific (severity, service, component)
+        # label set — if one of those labels is renamed or dropped, the
+        # canary's Alertmanager matcher silently stops matching. This
+        # step enforces that contract at PR time so the drift is caught
+        # here rather than at 04:17 UTC in staging.
+        run: python jump/backend/ops/prometheus/check_alert_rule_labels.py
