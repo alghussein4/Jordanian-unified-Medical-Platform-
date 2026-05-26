@@ -74,6 +74,12 @@ _DURATION_RE = re.compile(r"^(\d+)([smhd])$")
 # expression. The window is the second piece of context (alongside
 # ``for:``) the canary needs to size its appear / resolve deadlines.
 _RATE_WINDOW_RE = re.compile(r"\brate\s*\(\s*[^)\[]+\[\s*(\d+[smhd])\s*\]\s*\)")
+# Pulls the numeric threshold out of a ``... > <number>`` Prometheus
+# expression. Mirrored onto the canary spec so a conformance test can
+# prove the configured emission rate would actually drive the rate
+# above the threshold; a silent threshold bump (e.g. ``> 0.1`` →
+# ``> 1.0``) is exactly the drift this catches.
+_THRESHOLD_RE = re.compile(r">\s*(\d+(?:\.\d+)?)\s*$")
 
 
 def _parse_prom_duration(raw: str) -> int:
@@ -101,6 +107,7 @@ class _RuleSpec:
     severity: str
     for_seconds: int
     rate_window_seconds: int
+    threshold: float
     labels: dict[str, str]
 
 
@@ -141,11 +148,19 @@ def _load_rule_spec(alert_name: str, *, path: Path = RULE_FILE_PATH) -> _RuleSpe
                     f"Rule {alert_name!r} expression has no `rate(...[N])` "
                     f"window the canary can mirror: {expr!r}."
                 )
+            threshold_match = _THRESHOLD_RE.search(expr)
+            if not threshold_match:
+                raise RuntimeError(
+                    f"Rule {alert_name!r} expression has no trailing "
+                    f"`> <number>` threshold the canary can mirror: "
+                    f"{expr!r}."
+                )
             return _RuleSpec(
                 alert_name=alert_name,
                 severity=severity,
                 for_seconds=_parse_prom_duration(for_raw),
                 rate_window_seconds=_parse_prom_duration(rate_match.group(1)),
+                threshold=float(threshold_match.group(1)),
                 labels=labels,
             )
     raise RuntimeError(
@@ -178,6 +193,13 @@ class _CanarySpec:
     # ``test_audit_canary.RuleConformanceTests`` exists to catch.
     for_seconds: int
     rate_window_seconds: int
+    # Numeric threshold the rate must exceed for the rule to fire
+    # (``> 0`` for warning, ``> 0.1`` for page). Mirrored so the
+    # conformance test can prove the configured emission rate would
+    # actually clear it — bumping ``> 0.1`` to ``> 1.0`` without
+    # adjusting ``interval_seconds`` would otherwise silently turn
+    # every nightly run into a "did not appear" false alarm.
+    threshold: float
     # Spacing between emitted failures. The number of failures is
     # derived (see ``count``) so emission always lasts at least the
     # rule's ``for:`` window plus its rate window plus a safety margin,
@@ -248,6 +270,7 @@ def _build_canary_spec(
         severity=rule.severity,
         for_seconds=rule.for_seconds,
         rate_window_seconds=rule.rate_window_seconds,
+        threshold=rule.threshold,
         interval_seconds=interval_seconds,
         appear_safety_seconds=appear_safety_seconds,
         resolve_safety_seconds=resolve_safety_seconds,

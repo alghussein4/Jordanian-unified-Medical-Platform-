@@ -402,6 +402,61 @@ class RuleConformanceTests(SimpleTestCase):
             f"update this test) for the new rule.",
         )
 
+    def test_threshold_matches_rule_file(self) -> None:
+        # Threshold drift is the silent regression this guard exists
+        # for: a rule bumped from ``> 0.1`` to ``> 1.0`` without
+        # touching the canary would still parse, still load, and still
+        # fire emissions — but the rate would no longer clear the
+        # threshold and the canary would report "did not appear" every
+        # night with no hint that the cause was a rule retune.
+        for spec in (tasks._WARNING_CANARY, tasks._PAGE_CANARY):
+            with self.subTest(alert=spec.alert_name):
+                rule = self.rules_by_name[spec.alert_name]
+                m = tasks._THRESHOLD_RE.search(rule["expr"])
+                self.assertIsNotNone(
+                    m,
+                    f"Rule {spec.alert_name} no longer has a trailing "
+                    f"`> <number>` threshold in {tasks.RULE_FILE_PATH}; "
+                    f"canary cannot mirror it.",
+                )
+                self.assertEqual(
+                    float(m.group(1)), spec.threshold,
+                    f"Threshold drift for {spec.alert_name}: rule file "
+                    f"({tasks.RULE_FILE_PATH}) says `> {m.group(1)}`, "
+                    f"canary spec in apps.common.tasks mirrors "
+                    f"{spec.threshold}.",
+                )
+
+    def test_emission_rate_exceeds_rule_threshold(self) -> None:
+        # The Prometheus rule fires only when
+        # ``rate(audit_record_failures_total[window]) > threshold``.
+        # At steady state, evenly-spaced emissions at
+        # ``interval_seconds`` produce ``1 / interval_seconds`` events
+        # per second through ``rate()``. If someone bumps the rule
+        # threshold (or slows the emission interval) so that
+        # ``1/interval`` no longer clears the threshold, the canary
+        # would silently stop tripping the alert and start reporting
+        # "did not appear" every night — pointing ops at Alertmanager
+        # when the real cause is in the rule file. Fail loudly here
+        # instead, naming both files so the fix is obvious.
+        safety_factor = 1.5
+        for spec in (tasks._WARNING_CANARY, tasks._PAGE_CANARY):
+            with self.subTest(alert=spec.alert_name):
+                emission_rate = 1.0 / spec.interval_seconds
+                required = spec.threshold * safety_factor
+                self.assertGreater(
+                    emission_rate, required,
+                    f"{spec.alert_name}: emission rate "
+                    f"{emission_rate:.3f}/s (1 / interval_seconds="
+                    f"{spec.interval_seconds}s) does not exceed the "
+                    f"rule's threshold {spec.threshold}/s with the "
+                    f"{safety_factor}x safety margin needed to clear "
+                    f"Prometheus rate-window smoothing. Either lower "
+                    f"`interval_seconds` on the canary spec in "
+                    f"apps.common.tasks or revisit the threshold in "
+                    f"{tasks.RULE_FILE_PATH}.",
+                )
+
     def test_emission_outlasts_for_window(self) -> None:
         # The canary needs to keep emitting failures for at least the
         # rule's ``for:`` + rate window, otherwise the rate drops back
