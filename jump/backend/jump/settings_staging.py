@@ -97,6 +97,28 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.common.tasks.probe_staging_alertmanager",
         "schedule": crontab(minute="*/15"),
     },
+    # Routing-check liveness watchdog. Each of the two routing-check
+    # Beat entries above only protects against silent route-config
+    # drift if it actually runs — if Celery Beat is stopped, the
+    # staging settings module fails to load, or the task raises
+    # before reaching its drill-channel post, the routing checks go
+    # silent and the canary's misreport becomes the only signal
+    # again, defeating the lead-time-before-canary design.
+    #
+    # This watchdog runs hourly, reads each routing check's
+    # last-success timestamp from the shared cache, and posts a
+    # distinct "routing-check heartbeat missed" message to the drill
+    # channel for any check that hasn't successfully run within
+    # STAGING_CANARY_ROUTING_CHECK_MAX_AGE_SECONDS (default 26h, ~2h
+    # grace over the 24h cadence). Independent of the routing checks
+    # themselves on purpose — a watchdog that lives inside the thing
+    # it watches cannot detect the thing being dead. See
+    # ops/README.md → "Staging canary" → "Routing-check heartbeat
+    # watchdog".
+    "audit-canary-routing-check-heartbeat": {
+        "task": "apps.common.tasks.check_canary_routing_check_heartbeat",
+        "schedule": crontab(minute=37),
+    },
 }
 
 # Base URL of the staging Alertmanager the canary polls (e.g.
@@ -146,4 +168,15 @@ STAGING_PROMETHEUS_URL = os.environ.get("STAGING_PROMETHEUS_URL") or None
 # uses a different `job:` name for this target.
 STAGING_PROMETHEUS_SCRAPE_JOB = (
     os.environ.get("STAGING_PROMETHEUS_SCRAPE_JOB") or None
+)
+
+# Maximum age (in seconds) of a routing check's last successful run
+# before ``apps.common.tasks.check_canary_routing_check_heartbeat``
+# posts a distinct "routing-check heartbeat missed" message to the
+# drill channel. Each routing check runs daily at 01:17 / 02:17 UTC,
+# so 24h would alert on the slightest scheduling jitter; the default
+# 26h gives ~2h of grace before the watchdog escalates. Override here
+# if the routing-check cadence is changed.
+STAGING_CANARY_ROUTING_CHECK_MAX_AGE_SECONDS = int(
+    os.environ.get("STAGING_CANARY_ROUTING_CHECK_MAX_AGE_SECONDS", str(26 * 60 * 60))
 )

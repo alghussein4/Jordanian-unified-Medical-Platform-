@@ -1081,6 +1081,15 @@ def _run_canary_routing_check(
         "%s routing check passed: receivers=%r expected=%r",
         labels["action"], [d.receiver for d in dispatches], expected,
     )
+    # Heartbeat: stamp last-success so the routing-check liveness
+    # watchdog (``check_canary_routing_check_heartbeat``) can tell
+    # the difference between "ran and passed" and "did not run at
+    # all" — the latter being the silent-failure mode this stamp
+    # exists to expose. Only recorded on the "ok" return; every
+    # other return path is a routing failure that has already been
+    # posted to the drill channel by ``_fail``, and stamping those
+    # would let a failing check masquerade as a live one.
+    _record_routing_check_success(labels["action"])
     return "ok"
 
 
@@ -1327,3 +1336,254 @@ def check_audit_warning_canary_routing() -> str:
             "receiver name of the drill-channel webhook."
         ),
     )
+
+
+# ── Routing-check liveness watchdog ───────────────────────────────────────
+# The two routing-check Beat entries (audit-{warning,page}-canary-routing-
+# check) are the lead-time-before-canary surface: they catch a route-config
+# regression hours before the canary itself would misreport. But that only
+# works if the checks actually run. Failure modes that would silence them:
+#
+#   * Celery Beat is stopped or crash-looping on the staging deployment.
+#   * The staging settings module fails to load (import error, missing env)
+#     so the Beat entry is never registered.
+#   * The task raises before reaching its drill-channel post (an unhandled
+#     exception path inside _run_canary_routing_check, a deserialization
+#     error in the cache layer, etc.).
+#
+# In any of those cases the routing check goes silent and the canary's
+# own misreport becomes the only signal again — defeating the whole
+# lead-time design. To close that gap, each routing-check task records
+# a last-success timestamp in the shared Django cache on the "ok" return
+# only (above), and this watchdog task runs on its own Beat schedule
+# (more frequent than the daily routing checks) to post a distinct
+# "routing-check heartbeat missed" message to the drill channel when
+# either check hasn't successfully run within its expected window.
+#
+# Intentionally separate from the routing checks themselves and from the
+# Alertmanager probe: a watchdog that lives inside the thing it watches
+# cannot detect the thing being dead.
+
+# Cache keys for the per-check last-success timestamps and per-check
+# heartbeat-alert throttle entries. Parameterised by the canary action
+# label so a regression in one check doesn't silence the alert about
+# the other one.
+_ROUTING_CHECK_LAST_SUCCESS_KEY_FMT = (
+    "audit_canary_routing_check:last_success:{action}"
+)
+_ROUTING_CHECK_HEARTBEAT_THROTTLE_KEY_FMT = (
+    "audit_canary_routing_check:heartbeat_throttle:{action}"
+)
+# Long enough that a last-success entry survives several missed
+# watchdog runs without silently rolling off and looking like a fresh
+# outage; short enough that an abandoned check (Beat entry removed)
+# eventually clears on its own.
+_ROUTING_CHECK_LAST_SUCCESS_TTL_SECONDS = 14 * 24 * 60 * 60
+
+# Action labels for the two routing checks the watchdog covers, paired
+# with a short human label used in the drill-channel message. Kept in
+# one place so the watchdog cannot drift out of sync with the set of
+# routing checks that exist.
+_ROUTING_CHECKS_FOR_HEARTBEAT: tuple[tuple[str, str, str], ...] = (
+    (
+        "canary.warning",
+        "warning",
+        "apps.common.tasks.check_audit_warning_canary_routing",
+    ),
+    (
+        "canary.page",
+        "page",
+        "apps.common.tasks.check_audit_page_canary_routing",
+    ),
+)
+
+
+def _routing_check_last_success_key(action: str) -> str:
+    return _ROUTING_CHECK_LAST_SUCCESS_KEY_FMT.format(action=action)
+
+
+def _routing_check_heartbeat_throttle_key(action: str) -> str:
+    return _ROUTING_CHECK_HEARTBEAT_THROTTLE_KEY_FMT.format(action=action)
+
+
+def _record_routing_check_success(action: str) -> None:
+    """Stamp the per-check last-success timestamp and clear the throttle.
+
+    Clearing the throttle on every success means a check that recovers
+    after a stale window and then goes stale again will alert promptly
+    on the second outage instead of being suppressed by a stale
+    throttle entry left over from the first one.
+    """
+    cache.set(
+        _routing_check_last_success_key(action),
+        int(time.time()),
+        _ROUTING_CHECK_LAST_SUCCESS_TTL_SECONDS,
+    )
+    cache.delete(_routing_check_heartbeat_throttle_key(action))
+
+
+def _routing_check_max_age_seconds() -> int:
+    """Window after which a routing check is considered to have gone silent.
+
+    Configurable via ``STAGING_CANARY_ROUTING_CHECK_MAX_AGE_SECONDS``.
+    Defaults to 26 hours: each routing check runs daily (01:17 / 02:17
+    UTC) so 24h would alert on the slightest scheduling jitter; 26h
+    gives ~2h of grace before the watchdog escalates.
+    """
+    raw = getattr(
+        settings, "STAGING_CANARY_ROUTING_CHECK_MAX_AGE_SECONDS", 26 * 60 * 60
+    )
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = 26 * 60 * 60
+    return max(60, value)
+
+
+def _post_routing_check_heartbeat_failure(
+    *,
+    action: str,
+    label: str,
+    task_name: str,
+    last_success: int | None,
+    age_seconds: int | None,
+    max_age_seconds: int,
+) -> None:
+    """POST the distinct "routing-check heartbeat missed" drill-channel message.
+
+    Worded differently from the canary, routing-failure, and
+    Alertmanager-probe messages so an on-call lead skimming the drill
+    channel can tell at a glance that the *check itself* went silent —
+    a distinct failure mode from "check ran and the route was wrong"
+    or "Alertmanager is unreachable". Reuses the canary webhook
+    counter on POST error so a correlated "Beat is down AND drill
+    webhook is broken" outage still leaves a Prometheus-scraped trail.
+    """
+    if last_success is None:
+        last_seen = "never (no successful run recorded)"
+        age_str = f"more than {max_age_seconds // 3600}h"
+    else:
+        # Render the timestamp in UTC ISO-8601 so an on-call reading
+        # the message can compare it against the Beat schedule (which
+        # is also defined in UTC) without timezone math.
+        from datetime import datetime, timezone as _tz
+
+        last_seen = (
+            datetime.fromtimestamp(last_success, tz=_tz.utc).isoformat()
+            + " (UTC)"
+        )
+        age_hours = (age_seconds or 0) / 3600
+        age_str = f"{age_hours:.1f}h"
+    message = (
+        f":warning: Staging routing-check HEARTBEAT MISSED — "
+        f"{task_name} (action={action!r}) has not successfully run in "
+        f"the last {age_str}; expected at most "
+        f"{max_age_seconds // 3600}h between successful runs.\n"
+        f"Last successful run: {last_seen}\n"
+        f"This is NOT a routing regression and NOT an Alertmanager "
+        f"outage — the *check itself* went silent, so a route refactor "
+        f"that drops the action=~\"canary\\..*\" carve-out would no "
+        f"longer be caught before the {label} canary's next nightly "
+        f"run. Likely causes: Celery Beat stopped, staging settings "
+        f"module failed to load, or the task raised before reaching "
+        f"its drill-channel post. See ops/README.md → 'Staging canary' "
+        f"→ 'Routing-check heartbeat watchdog'."
+    )
+    logger.error(
+        "routing-check heartbeat missed for action=%r (task=%s); "
+        "last_success_age_seconds=%s, max_age_seconds=%d",
+        action, task_name, age_seconds, max_age_seconds,
+    )
+    webhook = _drill_webhook_url()
+    if not webhook:
+        logger.error(
+            "Routing-check heartbeat watchdog crossed staleness "
+            "threshold but STAGING_DRILL_WEBHOOK_URL is unset; "
+            "message would have been: %s", message,
+        )
+        return
+    body = json.dumps({"text": message}).encode("utf-8")
+    req = urllib.request.Request(
+        webhook,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
+    except (urllib.error.URLError, TimeoutError) as exc:
+        # Reuse the canary webhook counter (with the matching alert
+        # name / severity for the affected check) rather than minting
+        # a new metric: from a scrape-based-alerting perspective, "the
+        # drill webhook is broken" is the same operational signal
+        # regardless of which canary surface tried to post.
+        spec = _WARNING_CANARY if action == "canary.warning" else _PAGE_CANARY
+        audit_canary_webhook_failures_total.labels(
+            alert_name=spec.alert_name, severity=spec.severity,
+        ).inc()
+        logger.exception(
+            "Failed to post routing-check heartbeat failure to drill "
+            "channel for action=%r; incremented "
+            "audit_canary_webhook_failures_total so the scrape-based "
+            "alerting stack still surfaces this outage: %s", action, exc,
+        )
+
+
+@shared_task(name="apps.common.tasks.check_canary_routing_check_heartbeat")
+def check_canary_routing_check_heartbeat() -> str:
+    """Watchdog: alert if either routing check has gone silent.
+
+    Iterates the two routing-check action labels, reads each one's
+    last-success timestamp from the cache, and posts a distinct
+    drill-channel message for any check whose last success is older
+    than ``STAGING_CANARY_ROUTING_CHECK_MAX_AGE_SECONDS`` (default
+    26h, ~2h grace over the 24h cadence). Posts are throttled per
+    check via a cache key with TTL == max_age so a sustained outage
+    produces at most one drill-channel post per check per window
+    instead of one per watchdog run; a successful run clears the
+    throttle so a re-outage alerts promptly.
+
+    Returns a short status string per the conventions of the sibling
+    tasks above so Beat / task-result dashboards can distinguish
+    "everything healthy", "stale but throttled", and "stale and
+    posted this run" without reading the logs.
+    """
+    max_age = _routing_check_max_age_seconds()
+    now = int(time.time())
+    stale: list[tuple[str, str, str, int | None, int | None]] = []
+    for action, label, task_name in _ROUTING_CHECKS_FOR_HEARTBEAT:
+        last_raw = cache.get(_routing_check_last_success_key(action))
+        last = int(last_raw) if last_raw is not None else None
+        age = (now - last) if last is not None else None
+        if last is None or age is None or age > max_age:
+            stale.append((action, label, task_name, last, age))
+    if not stale:
+        logger.info(
+            "routing-check heartbeat watchdog ok "
+            "(both checks within %dh window)", max_age // 3600,
+        )
+        return "ok"
+    posted: list[str] = []
+    throttled: list[str] = []
+    for action, label, task_name, last, age in stale:
+        throttle_key = _routing_check_heartbeat_throttle_key(action)
+        if cache.get(throttle_key):
+            throttled.append(action)
+            continue
+        _post_routing_check_heartbeat_failure(
+            action=action,
+            label=label,
+            task_name=task_name,
+            last_success=last,
+            age_seconds=age,
+            max_age_seconds=max_age,
+        )
+        cache.set(throttle_key, 1, max_age)
+        posted.append(action)
+    parts: list[str] = []
+    if posted:
+        parts.append("posted=" + ",".join(posted))
+    if throttled:
+        parts.append("throttled=" + ",".join(throttled))
+    return "stale:" + ";".join(parts)

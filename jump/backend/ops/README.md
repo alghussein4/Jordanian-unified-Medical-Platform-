@@ -399,6 +399,64 @@ canary is paused for planned Alertmanager maintenance (see
 "Silencing the canary for planned staging Alertmanager downtime"
 below — pausing the canary does NOT pause these checks).
 
+##### Routing-check heartbeat watchdog
+
+The two routing checks above only protect against silent route-
+config drift if they actually run. If Celery Beat is stopped, the
+staging settings module fails to load (import error, missing env),
+or the task raises before reaching its drill-channel post, the
+routing check goes silent and the canary's misreport becomes the
+only signal again — defeating the lead-time-before-canary design.
+
+To close that gap each routing-check task records a per-action
+last-success timestamp in the shared Django cache on its `ok`
+return only (failure returns are NOT stamped — they have already
+posted to the drill channel via the routing-failure path), and a
+separate watchdog Beat entry runs hourly and posts to the drill
+channel when either check has gone silent:
+
+- `audit-canary-routing-check-heartbeat` →
+  `apps.common.tasks.check_canary_routing_check_heartbeat` at
+  **:37 of every hour**.
+- Reads the `audit_canary_routing_check:last_success:<action>`
+  cache entry for each of `canary.warning` and `canary.page`.
+- Posts a distinct **"Staging routing-check HEARTBEAT MISSED"**
+  message to the drill channel for any check whose last success is
+  older than `STAGING_CANARY_ROUTING_CHECK_MAX_AGE_SECONDS`
+  (default `26 * 60 * 60` = 26h). The window is the daily
+  cadence (24h) plus ~2h of grace so normal scheduling jitter does
+  not page; override the setting if either routing check's cadence
+  is changed.
+- The watchdog never alerts on a check that has just gone live —
+  it alerts when the last *recorded* success is too old, including
+  the "never recorded" case where the check has never run since
+  the cache entry was created.
+- Per-check throttle: posts are throttled via
+  `audit_canary_routing_check:heartbeat_throttle:<action>` with
+  TTL == max-age, so a multi-day silence produces at most one
+  drill-channel post per check per window instead of one per
+  hourly watchdog run. A successful run of the routing check
+  clears its throttle, so a re-outage after recovery alerts
+  promptly rather than being suppressed by a stale throttle.
+- The watchdog is intentionally **separate** from the routing
+  checks themselves and from the Alertmanager probe: a watchdog
+  that lives inside the thing it watches cannot detect the thing
+  being dead. If both routing-check Beat entries are paused for
+  planned maintenance, pause this watchdog alongside them (and log
+  it in [`drill_log.md`](./drill_log.md) under a
+  `routing-check heartbeat paused for maintenance` entry) or
+  expect a heartbeat-missed post in the drill channel ~26h into
+  the window.
+- The message is worded distinctly from the routing-failure,
+  canary, and Alertmanager-probe messages so on-call can tell at a
+  glance that the *check itself* went silent — a different failure
+  mode from "check ran and the route was wrong" or "Alertmanager
+  is unreachable". On a drill-webhook delivery failure the
+  watchdog bumps the same `audit_canary_webhook_failures_total`
+  counter the routing-failure path uses, so a correlated "Beat is
+  dead AND drill webhook is broken" outage still leaves a
+  Prometheus-scraped trail.
+
 Set `STAGING_DRILL_RECEIVER` in the staging environment to the
 Alertmanager `receivers[].name` entry that fronts the drill-channel
 webhook (the same receiver the manual `test matching tree` step
