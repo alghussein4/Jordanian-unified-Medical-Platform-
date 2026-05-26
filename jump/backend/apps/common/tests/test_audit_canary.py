@@ -108,8 +108,30 @@ class _FakeClock:
         return self._t
 
 
-def _build_urlopen(alert_sequence, webhook_calls, *, webhook_error=None):
-    """Return a fake ``urlopen`` covering both Alertmanager + webhook calls.
+def _prom_up_payload(value: str = "1", job: str = "jump-backend") -> dict:
+    """Shape-accurate Prometheus /api/v1/query response for ``up{job=...}``."""
+    return {
+        "status": "success",
+        "data": {
+            "resultType": "vector",
+            "result": [
+                {
+                    "metric": {"__name__": "up", "job": job, "instance": "x:9100"},
+                    "value": [1716_000_000.0, value],
+                }
+            ],
+        },
+    }
+
+
+def _build_urlopen(
+    alert_sequence,
+    webhook_calls,
+    *,
+    webhook_error=None,
+    prom_sequence=None,
+):
+    """Return a fake ``urlopen`` covering Alertmanager, Prometheus + webhook calls.
 
     Alertmanager GETs are routed by URL substring; each call consumes
     the next entry from ``alert_sequence`` (an entry is either a list
@@ -117,17 +139,34 @@ def _build_urlopen(alert_sequence, webhook_calls, *, webhook_error=None):
     exhausted the LAST entry is reused, so polling loops have a stable
     terminal state without having to size the sequence to the deadline.
 
+    Prometheus ``/api/v1/query`` GETs are routed similarly via
+    ``prom_sequence`` (each entry is either a payload dict or an
+    Exception). If ``prom_sequence`` is None, the canary's scrape-target
+    pre-check is assumed to be skipped (``STAGING_PROMETHEUS_URL`` unset);
+    if a Prometheus call still arrives the test fails loudly.
+
     Webhook POSTs are appended to ``webhook_calls`` as decoded JSON so
     tests can assert on the message body that would have been sent.
     """
-    state = {"i": 0}
+    state = {"alert_i": 0, "prom_i": 0}
 
     def fake_urlopen(req, timeout=None):
         url = req.full_url if hasattr(req, "full_url") else req
         if "/api/v2/alerts" in url:
-            idx = min(state["i"], len(alert_sequence) - 1)
-            state["i"] += 1
+            idx = min(state["alert_i"], len(alert_sequence) - 1)
+            state["alert_i"] += 1
             item = alert_sequence[idx]
+            if isinstance(item, BaseException):
+                raise item
+            return _FakeResponse(json.dumps(item).encode("utf-8"))
+        if "/api/v1/query" in url:
+            if prom_sequence is None:
+                raise AssertionError(
+                    f"Unexpected Prometheus call when prom_sequence is None: {url}"
+                )
+            idx = min(state["prom_i"], len(prom_sequence) - 1)
+            state["prom_i"] += 1
+            item = prom_sequence[idx]
             if isinstance(item, BaseException):
                 raise item
             return _FakeResponse(json.dumps(item).encode("utf-8"))
@@ -301,6 +340,113 @@ class RunAuditAlertCanaryTests(SimpleTestCase):
         )
         joined = "\n".join(cm.output)
         self.assertIn("Failed to post audit canary failure", joined)
+
+    # (g) Prometheus scrape target is down BEFORE emission starts.
+    @override_settings(STAGING_PROMETHEUS_URL="https://prom.staging.example.test")
+    def test_scrape_target_down_pre_emission_fails_fast_and_names_target(self) -> None:
+        # Prometheus reports up{job="jump-backend"}=0 → the rate window
+        # will stay flat regardless of how aggressively we emit, so the
+        # canary must fail fast with a target-named message instead of
+        # burning the full 15-minute appear deadline pointing ops at
+        # Alertmanager.
+        from apps.common import tasks
+
+        call_command = tasks.call_command  # captured for assertion below
+        self._install_urlopen([[]], prom_sequence=[_prom_up_payload(value="0")])
+
+        with patch(
+            "apps.common.tasks.call_command", wraps=call_command
+        ) as call_mock:
+            result = run_audit_alert_canary()
+
+        self.assertEqual(result, "failed:scrape_target_down")
+        # Emission must NOT have run: pre-check fails fast.
+        self.assertEqual(
+            call_mock.call_count, 0,
+            "force_audit_failure should not be invoked when the scrape "
+            "target is already down — emission would be pointless and "
+            "would still drop audit rows.",
+        )
+        self.assertEqual(len(self.webhook_calls), 1)
+        msg = self.webhook_calls[0]["body"]["text"]
+        self.assertIn('job="jump-backend"', msg)
+        self.assertIn("scrape target", msg.lower())
+
+    # (g′) Prometheus itself unreachable: still a fail-fast failure with
+    # the scrape-target message, not the generic Alertmanager timeout.
+    @override_settings(STAGING_PROMETHEUS_URL="https://prom.staging.example.test")
+    def test_prometheus_unreachable_fails_fast_with_scrape_target_message(self) -> None:
+        self._install_urlopen(
+            [[]],
+            prom_sequence=[urllib.error.URLError("connection refused")],
+        )
+
+        result = run_audit_alert_canary()
+
+        self.assertEqual(result, "failed:scrape_target_down")
+        self.assertEqual(len(self.webhook_calls), 1)
+        msg = self.webhook_calls[0]["body"]["text"]
+        self.assertIn('job="jump-backend"', msg)
+        self.assertIn("Prometheus", msg)
+
+    # (g″) Prometheus has no `up` samples for the configured job: the
+    # scrape config almost certainly has the wrong job name, and again
+    # the canary cannot prove anything by emitting — fail fast.
+    @override_settings(STAGING_PROMETHEUS_URL="https://prom.staging.example.test")
+    def test_scrape_target_unknown_job_fails_fast(self) -> None:
+        empty_prom = {
+            "status": "success",
+            "data": {"resultType": "vector", "result": []},
+        }
+        self._install_urlopen([[]], prom_sequence=[empty_prom])
+
+        result = run_audit_alert_canary()
+
+        self.assertEqual(result, "failed:scrape_target_down")
+        self.assertEqual(len(self.webhook_calls), 1)
+        msg = self.webhook_calls[0]["body"]["text"]
+        self.assertIn('job="jump-backend"', msg)
+
+    # (g‴) Scrape target healthy pre-emission but goes DOWN during the
+    # appear poll. The early-abort path in _poll_until must catch this
+    # without waiting out the full appear deadline, and the resulting
+    # failure must carry the scrape-target message rather than the
+    # generic "did not appear" timeout.
+    @override_settings(STAGING_PROMETHEUS_URL="https://prom.staging.example.test")
+    def test_scrape_target_failing_mid_poll_aborts_with_scrape_message(self) -> None:
+        # Pre-check: up=1 (healthy). Subsequent in-poll checks: up=0
+        # (target went down). Alertmanager always reports no canary
+        # alert active, so without the abort path this would otherwise
+        # report "did not appear".
+        self._install_urlopen(
+            [[]],
+            prom_sequence=[
+                _prom_up_payload(value="1"),
+                _prom_up_payload(value="0"),
+            ],
+        )
+
+        result = run_audit_alert_canary()
+
+        self.assertEqual(result, "failed:scrape_target_down")
+        self.assertEqual(len(self.webhook_calls), 1)
+        msg = self.webhook_calls[0]["body"]["text"]
+        self.assertIn('job="jump-backend"', msg)
+        self.assertIn("scrape target", msg.lower())
+
+    # (g⁗) Prometheus URL is set and scrape target is healthy through
+    # the whole run → behaviour is unchanged (happy path still works).
+    @override_settings(STAGING_PROMETHEUS_URL="https://prom.staging.example.test")
+    def test_scrape_target_healthy_preserves_happy_path(self) -> None:
+        self._install_urlopen(
+            [[_canary_alert()], []],
+            prom_sequence=[_prom_up_payload(value="1")],
+        )
+
+        result = run_audit_alert_canary()
+
+        self.assertEqual(result, "ok")
+        self.assertEqual(self.webhook_calls, [])
 
     # (f) Drill webhook unset — the failure must still leave a trail.
     @override_settings(STAGING_DRILL_WEBHOOK_URL=None)

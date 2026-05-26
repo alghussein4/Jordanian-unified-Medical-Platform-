@@ -383,6 +383,126 @@ def _drill_webhook_url() -> str | None:
     return getattr(settings, "STAGING_DRILL_WEBHOOK_URL", None)
 
 
+def _prometheus_base_url() -> str | None:
+    return getattr(settings, "STAGING_PROMETHEUS_URL", None)
+
+
+# Prometheus scrape job name that exposes ``audit_record_failures_total``.
+# Mirrors the ``service="jump-backend"`` label the rule expression filters
+# on (see ``ops/prometheus/audit_alerts.yml``); kept overridable via
+# settings so a staging Prometheus that uses a different ``job:`` name in
+# its scrape config can point the canary at the right target without a
+# code change.
+_DEFAULT_PROMETHEUS_SCRAPE_JOB = "jump-backend"
+
+
+def _prometheus_scrape_job() -> str:
+    return (
+        getattr(settings, "STAGING_PROMETHEUS_SCRAPE_JOB", None)
+        or _DEFAULT_PROMETHEUS_SCRAPE_JOB
+    )
+
+
+def _check_scrape_target_health() -> tuple[bool, str]:
+    """Confirm Prometheus is actively scraping the metrics endpoint.
+
+    The whole canary mechanism assumes Prometheus is scraping
+    ``/api/v1/metrics`` normally: if the target is down (scrape timing
+    out, target unreachable, service down) the
+    ``rate(audit_record_failures_total[5m])`` window stays flat no
+    matter how aggressively ``force_audit_failure`` runs, and the
+    canary would otherwise time out after 15 minutes reporting a
+    generic "did not appear" failure that points ops at Alertmanager
+    when the real cause is upstream of it.
+
+    Returns ``(healthy, detail)``. ``healthy`` is true when
+    Prometheus reports ``up{job="<scrape_job>"} == 1`` for every
+    series it knows about. Any of the following → unhealthy:
+
+      * ``up == 0`` for any series (Prometheus tried to scrape and
+        failed — wrong port, TLS error, scrape timeout, app down).
+      * No ``up`` series at all (job name typo, scrape config never
+        loaded this target, Prometheus just started and hasn't done
+        a discovery round yet).
+      * Prometheus itself unreachable / returned a non-success
+        response (without Prometheus we cannot prove anything about
+        the scrape target either way, so treat as unhealthy rather
+        than silently pretending the check passed).
+
+    If ``STAGING_PROMETHEUS_URL`` is not configured the check is
+    skipped (returns healthy with a "skipped" detail) so existing
+    deployments that have not yet wired up the Prometheus URL keep
+    working — the worst case is the pre-check is absent and the
+    canary falls back to its previous generic "did not appear"
+    failure mode.
+    """
+    base = _prometheus_base_url()
+    if not base:
+        return True, "skipped: STAGING_PROMETHEUS_URL is not configured"
+    job = _prometheus_scrape_job()
+    query = f'up{{job="{job}"}}'
+    url = base.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode(
+        {"query": query}
+    )
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        return False, (
+            f"Prometheus unreachable while querying up{{job=\"{job}\"}}: "
+            f"{exc!r}"
+        )
+    if not isinstance(payload, dict) or payload.get("status") != "success":
+        return False, (
+            f"Prometheus /api/v1/query for up{{job=\"{job}\"}} returned a "
+            f"non-success response: {payload!r}"
+        )
+    result = ((payload.get("data") or {}).get("result")) or []
+    if not result:
+        return False, (
+            f"Prometheus has no `up` samples for job=\"{job}\"; the "
+            f"scrape target has never been discovered or the job label "
+            f"is wrong."
+        )
+    down_metrics: list[dict[str, Any]] = []
+    for series in result:
+        value = series.get("value") or [None, None]
+        # Prometheus values arrive as ``[timestamp, "1"]`` / ``[timestamp, "0"]``
+        # strings; compare loosely to tolerate either form.
+        if str(value[1]) != "1":
+            down_metrics.append(series.get("metric") or {})
+    if down_metrics:
+        return False, (
+            f"Prometheus reports up{{job=\"{job}\"}}=0 for {down_metrics!r}; "
+            f"the scrape target is down (scrape failing or timing out), so "
+            f"audit_record_failures_total cannot rise no matter how many "
+            f"failures the canary emits."
+        )
+    return True, (
+        f"up{{job=\"{job}\"}}=1 for all {len(result)} scrape target(s)"
+    )
+
+
+def _format_scrape_target_failure(spec: _CanarySpec, detail: str) -> str:
+    """Specific failure message for a stalled Prometheus scrape target.
+
+    Names the scrape target explicitly so ops looks at Prometheus, not
+    Alertmanager — the distinction is the whole point of the
+    pre/during-emission check.
+    """
+    job = _prometheus_scrape_job()
+    return (
+        f"Prometheus scrape target up{{job=\"{job}\"}} is not healthy: "
+        f"{detail} The {spec.rate_window_seconds // 60}m rate window the "
+        f"alert rule depends on cannot rise without fresh scrapes, so the "
+        f"canary would otherwise time out after "
+        f"{spec.appear_deadline_seconds // 60} minutes with a generic "
+        f"'did not appear' message pointing at Alertmanager. Investigate "
+        f"the Prometheus scrape target (job=\"{job}\") before retrying."
+    )
+
+
 def _fetch_active_alerts() -> list[dict[str, Any]]:
     """Return the current Alertmanager active alerts payload.
 
@@ -499,12 +619,22 @@ def _poll_until(
     spec: _CanarySpec,
     *,
     poll_interval: int = _POLL_INTERVAL_SECONDS,
-) -> tuple[bool, dict[str, Any] | None]:
+    early_abort=None,
+) -> tuple[bool, dict[str, Any] | None, str | None]:
     """Poll Alertmanager until ``predicate(matched_alert)`` is truthy or the
     deadline elapses.
 
     ``matched_alert`` is the canary alert dict (or ``None`` if not present).
-    Returns ``(success, last_matched_alert)``.
+
+    ``early_abort`` is an optional zero-arg callable returning either
+    ``None`` (keep polling) or a string describing why polling should
+    stop immediately. It is invoked once per iteration *after* the
+    Alertmanager poll, so the predicate still wins if the alert showed
+    up in the same iteration that the abort condition became true.
+
+    Returns ``(success, last_matched_alert, abort_reason)``.
+    ``abort_reason`` is non-None only when ``early_abort`` requested a
+    stop; in that case ``success`` is False.
     """
     start = time.monotonic()
     last: dict[str, Any] | None = None
@@ -516,9 +646,13 @@ def _poll_until(
             logger.warning("audit canary: Alertmanager poll failed: %s", exc)
             last = None
         if predicate(last):
-            return True, last
+            return True, last, None
+        if early_abort is not None:
+            reason = early_abort()
+            if reason:
+                return False, last, reason
         if time.monotonic() - start >= deadline_seconds:
-            return False, last
+            return False, last, None
         time.sleep(poll_interval)
 
 
@@ -541,6 +675,18 @@ def _run_canary(spec: _CanarySpec) -> str:
             "verify the alert fired. Set it in the staging settings module.",
         )
         return "failed:misconfigured"
+
+    # Pre-emission scrape-target check. If Prometheus is not scraping
+    # the metrics endpoint, emitting failures is pointless — the rate
+    # window stays flat and the canary would otherwise burn its full
+    # appear deadline before reporting a generic "did not appear"
+    # message that misdirects ops to Alertmanager. Fail fast naming
+    # the scrape target instead. Skipped automatically when
+    # STAGING_PROMETHEUS_URL is unset (see _check_scrape_target_health).
+    healthy, detail = _check_scrape_target_health()
+    if not healthy:
+        _report_failure(spec, _format_scrape_target_failure(spec, detail))
+        return "failed:scrape_target_down"
 
     logger.info(
         "audit-alert canary: starting %s; emitting %d failures at %ds intervals "
@@ -581,10 +727,23 @@ def _run_canary(spec: _CanarySpec) -> str:
         elapsed = time.monotonic() - first_failure_at
         return max(0, int(spec.appear_deadline_seconds - elapsed))
 
-    appeared, alert = _poll_until(
+    def _scrape_target_abort() -> str | None:
+        # Mid-emission scrape outage: same diagnosis as the pre-emission
+        # check, but caught at most one poll interval (~30s) after the
+        # target falls over instead of waiting out the full appear
+        # deadline. Returning a non-None reason makes _poll_until exit
+        # with abort_reason set so we can swap the generic "did not
+        # appear" failure for the specific scrape-target message.
+        healthy_now, detail_now = _check_scrape_target_health()
+        if healthy_now:
+            return None
+        return _format_scrape_target_failure(spec, detail_now)
+
+    appeared, alert, abort_reason = _poll_until(
         _remaining_appear_budget(),
         predicate=lambda matched: matched is not None,
         spec=spec,
+        early_abort=_scrape_target_abort,
     )
 
     # If emission crashed mid-flight, that itself is a canary failure —
@@ -598,6 +757,14 @@ def _run_canary(spec: _CanarySpec) -> str:
             f"{emission_error['exc']!r}",
         )
         return "failed:force_audit_failure"
+
+    if abort_reason and not appeared:
+        # Scrape target went down mid-poll. Surface the specific
+        # message (which already names the scrape target) instead of
+        # the generic appear-deadline timeout — the whole point of the
+        # check is to point ops at Prometheus, not Alertmanager.
+        _report_failure(spec, abort_reason)
+        return "failed:scrape_target_down"
 
     if not appeared:
         _report_failure(
@@ -634,7 +801,7 @@ def _run_canary(spec: _CanarySpec) -> str:
     emitter.join(timeout=spec.count * spec.interval_seconds + 30)
     last_failure_at = time.monotonic()
 
-    resolved, _ = _poll_until(
+    resolved, _, _ = _poll_until(
         spec.resolve_deadline_seconds,
         predicate=lambda matched: matched is None,
         spec=spec,

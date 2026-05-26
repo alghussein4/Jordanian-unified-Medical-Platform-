@@ -110,3 +110,22 @@ STAGING_DRILL_RECEIVER = os.environ.get("STAGING_DRILL_RECEIVER") or None
 STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD = int(
     os.environ.get("STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD", "3")
 )
+
+# Base URL of the staging Prometheus the canary queries to confirm the
+# `audit_record_failures_total` scrape target is healthy before (and
+# during) emission. If unset the pre/in-flight scrape check is skipped
+# and the canary falls back to its previous behaviour of waiting out
+# the full appear deadline before declaring a generic "did not appear"
+# failure — wiring this URL in turns that 15-minute timeout into a
+# fast, specifically-actionable "scrape target is down" message that
+# points ops at Prometheus rather than Alertmanager.
+STAGING_PROMETHEUS_URL = os.environ.get("STAGING_PROMETHEUS_URL") or None
+
+# Optional override for the Prometheus scrape job name the canary
+# treats as the metrics endpoint. Defaults to "jump-backend" (matches
+# the `service="jump-backend"` label the audit alert rule expression
+# filters on). Override here if the staging Prometheus scrape config
+# uses a different `job:` name for this target.
+STAGING_PROMETHEUS_SCRAPE_JOB = (
+    os.environ.get("STAGING_PROMETHEUS_SCRAPE_JOB") or None
+)
