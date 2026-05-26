@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Validate the (alertname -> required-label-set) contract the staging
-audit canary depends on.
+audit canary depends on, plus the on-call annotation contract.
 
 ``promtool check rules`` validates that ``audit_alerts.yml`` parses,
 but it does not enforce that each rule still carries the labels the
 canary's Alertmanager matcher relies on. If someone renames or drops
 ``severity``, ``service`` or ``component`` on either audited rule, the
 file still lints clean but the canary silently stops matching.
+
+It also does not enforce the annotation contract the on-call runbook
+relies on. Every audited rule must carry non-empty ``summary``,
+``description`` and ``runbook`` annotations — if the ``runbook`` URL
+is deleted or blanked, on-call pages still fire but without a link to
+remediation.
 
 This script is a lightweight CI gate (PyYAML-only, no Django, no app
 imports) so it can run in the same job as ``promtool check rules``
@@ -40,6 +46,13 @@ EXPECTED_RULE_LABELS: dict[str, dict[str, str]] = {
         "component": "audit-trail",
     },
 }
+
+# Annotations the on-call runbook relies on. ``summary`` and
+# ``description`` are what shows up in the page/Slack notification;
+# ``runbook`` is the link to the remediation doc. If any of these are
+# deleted or blanked, the page still fires but on-call is left without
+# context or a link — catch it at PR time instead.
+REQUIRED_ANNOTATIONS: tuple[str, ...] = ("summary", "description", "runbook")
 
 
 def _load_rules_by_alertname(path: Path) -> dict[str, dict]:
@@ -80,6 +93,27 @@ def check(path: Path = RULE_FILE) -> list[str]:
                     f"{key}={want!r}. Update the rule or the canary so "
                     f"they agree."
                 )
+        annotations = dict(rule.get("annotations") or {})
+        for key in REQUIRED_ANNOTATIONS:
+            if key not in annotations:
+                errors.append(
+                    f"{path.name}: rule {alertname!r} is missing required "
+                    f"annotation {key!r}. The on-call runbook relies on "
+                    f"it — without it the page fires with no context or "
+                    f"remediation link."
+                )
+                continue
+            value = annotations[key]
+            if value is None or (
+                isinstance(value, str) and value.strip() == ""
+            ):
+                errors.append(
+                    f"{path.name}: rule {alertname!r} has an empty "
+                    f"annotation {key!r}. The on-call runbook relies on "
+                    f"it — restore a non-empty value (for {key!r}, the "
+                    f"runbook URL / summary / description on-call reads "
+                    f"when paged)."
+                )
     return errors
 
 
@@ -93,7 +127,8 @@ def main() -> int:
         return 1
     print(
         f"OK: {len(EXPECTED_RULE_LABELS)} audit alert rule(s) carry the "
-        f"label set the staging canary asserts on."
+        f"label set the staging canary asserts on, and non-empty "
+        f"{', '.join(REQUIRED_ANNOTATIONS)} annotations for on-call."
     )
     return 0
 
