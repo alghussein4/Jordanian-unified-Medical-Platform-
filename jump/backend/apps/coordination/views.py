@@ -105,6 +105,22 @@ class LivingDonorProfileViewSet(viewsets.ModelViewSet):
             record(self.request, "living_donor_profile.create", "LivingDonorProfile", obj.id)
 
     def perform_update(self, serializer):
+        # Re-validate hospital scoping for the patient FK on every update,
+        # mirroring the check in perform_create.  Without this a hospital-staff
+        # user could PATCH `patient` to a patient from another hospital and
+        # permanently relink the profile while continuing to read that patient's
+        # full details through the nested patient_detail response field.
+        user = self.request.user
+        if user.role != "MOH":
+            new_patient_id = self.request.data.get("patient")
+            if new_patient_id is not None:
+                if not getattr(user, "hospital_id", None):
+                    raise PermissionDenied("Your account is not assigned to a hospital.")
+                if not _scoped_patient(user, new_patient_id):
+                    raise PermissionDenied(
+                        "You can only link living-donor profiles to patients at your own hospital."
+                    )
+
         new_status = self.request.data.get("status")
         if new_status in ("approved", "rejected") and self.request.user.role != "MOH":
             raise PermissionDenied(
@@ -710,6 +726,25 @@ class LivingDonorApplicationViewSet(viewsets.ModelViewSet):
             record(self.request, "living_donor.create", "LivingDonorApplication", app.id)
 
     def perform_update(self, serializer):
+        # Re-validate hospital scoping for the two patient FK fields on every
+        # update, mirroring the checks in perform_create.  Without this a
+        # hospital-staff user could PATCH donor_patient or intended_recipient
+        # to a patient from another hospital and read that patient's full
+        # details through the nested *_detail response fields.
+        user = self.request.user
+        donor_patient_id = self.request.data.get("donor_patient")
+        if donor_patient_id is not None:
+            if not _scoped_patient(user, donor_patient_id):
+                raise ValidationError({
+                    "donor_patient": "Patient not found or not in your hospital."
+                })
+        recipient_id = self.request.data.get("intended_recipient")
+        if recipient_id is not None:
+            if not _scoped_patient(user, recipient_id):
+                raise ValidationError({
+                    "intended_recipient": "Recipient not found or not in your hospital."
+                })
+
         # Only MoH may move an application into the moh_approved / moh_rejected
         # terminal states — those statuses must reflect a real ministry
         # decision, not a hospital-side write.

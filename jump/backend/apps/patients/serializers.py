@@ -88,6 +88,13 @@ class PatientSerializer(serializers.ModelSerializer):
             "brain_death_assessment_locked",
             "assigned_neurologist_1",
             "assigned_neurologist_2",
+            # donor_status tracks critical workflow milestones (brain death,
+            # family consent, MoH approval, procurement).  Direct writes
+            # through PatientViewSet bypass coordination workflow guards, so
+            # only the coordination layer may advance this field via model-
+            # level saves.  Clients that need to read current status still
+            # receive the field; they simply cannot overwrite it here.
+            "donor_status",
         )
 
     # ── Round 3 field validators ──────────────────────────────────────

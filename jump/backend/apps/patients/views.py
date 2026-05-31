@@ -98,6 +98,16 @@ class PatientViewSet(viewsets.ModelViewSet):
             raise PermissionDenied(
                 "Your role is not permitted to change patient urgency."
             )
+        # donor_status encodes critical coordination milestones (brain death,
+        # family consent, MoH approval, procurement).  Accepting direct writes
+        # here would let any hospital-staff role bypass the coordination
+        # workflow entirely.  All donor_status transitions must go through the
+        # dedicated coordination endpoints.
+        if "donor_status" in request.data:
+            raise PermissionDenied(
+                "donor_status cannot be changed through the patient update endpoint. "
+                "Use the coordination workflow endpoints."
+            )
         with transaction.atomic():
             locked = Patient.objects.select_for_update().get(pk=patient.pk)
             old_urgency = locked.urgency
