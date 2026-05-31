@@ -56,6 +56,7 @@ from apps.common.metrics import (
     audit_canary_webhook_failures_total,
     routing_check_heartbeat_watchdog_runs_total,
     staging_alertmanager_probe_webhook_failures_total,
+    staging_metrics_scraper_probe_webhook_failures_total,
     staging_prometheus_probe_webhook_failures_total,
 )
 from apps.common.scrape_canary import arm_scrape_failure, disarm_scrape_failure
@@ -2288,6 +2289,391 @@ def probe_staging_prometheus() -> str:
         )
         return f"ok:recovered:streak={prior_streak}"
     logger.info("staging Prometheus probe ok (streak reset)")
+    return "ok"
+
+
+# ── Staging metrics-scraper check-in probe ────────────────────────────────
+# The Prometheus deadman rules (``MetricsScrapeAbsent`` /
+# ``MetricsScrapeFailing`` in ops/prometheus/audit_alerts.yml) already
+# fire when Prometheus stops successfully scraping ``/api/v1/metrics`` —
+# the "missed check-in" signal. But those rules only tell ops the scraper
+# WENT silent; when the scrape recovers the alert simply stops firing and
+# ops is left to infer, from the absence of a new page, that the scraper
+# came back. That is exactly the close-the-loop gap the Alertmanager and
+# Prometheus uptime probes already fill for their dependencies.
+#
+# This probe mirrors ``probe_staging_prometheus`` / ``probe_staging_alertmanager``
+# exactly — short Beat cadence, consecutive-"not checking in" streak in
+# the shared Django cache (so it survives worker restarts), escalate-
+# after-threshold with bounded re-posting — but it polls Prometheus'
+# synthetic ``up`` series for the audit-metrics scrape job and posts a
+# scraper-specific message so on-call can tell "the metrics scraper went
+# silent" apart from "Prometheus is down" / "Alertmanager is down" /
+# "rule fired late" / "routing regressed".
+#
+# It posts a distinct "missed check-in" message after the threshold AND —
+# the part this probe exists for — a distinct "check-ins RESUMED (was
+# silent for ~X)" message on the first successful check-in after a streak
+# that had crossed the threshold, closing the loop on the deadman alert.
+# A streak that never crossed the threshold (a transient scrape blip)
+# resumes silently, so a flapping scrape produces no on-call noise.
+
+_METRICS_SCRAPER_PROBE_FAILURE_STREAK_CACHE_KEY = (
+    "staging_metrics_scraper_probe:consecutive_failures"
+)
+# Same TTL rationale as the other probe streaks: long enough that a streak
+# survives the probe cadence under cache pressure, short enough that an
+# abandoned streak (Beat entry removed) eventually clears itself.
+_METRICS_SCRAPER_PROBE_STREAK_TTL_SECONDS = 7 * 24 * 60 * 60
+
+# Default Prometheus scrape job whose ``up`` series proves /api/v1/metrics
+# is being scraped. Mirrors the job the deadman rules watch
+# (``up{job="jump-backend-audit-metrics"}`` in audit_alerts.yml).
+_DEFAULT_METRICS_SCRAPE_JOB = "jump-backend-audit-metrics"
+
+
+def _metrics_scrape_job() -> str:
+    """Prometheus scrape job whose ``up`` series proves /api/v1/metrics is
+    being scraped.
+
+    Mirrors the job the deadman rules watch
+    (``up{job="jump-backend-audit-metrics"}``). Overridable via
+    ``STAGING_METRICS_SCRAPE_JOB`` so a staging Prometheus that names the
+    job differently can point the probe at the right target without a code
+    change.
+    """
+    raw = getattr(settings, "STAGING_METRICS_SCRAPE_JOB", None)
+    job = str(raw).strip() if raw is not None else ""
+    return job or _DEFAULT_METRICS_SCRAPE_JOB
+
+
+def _metrics_scraper_probe_failure_threshold() -> int:
+    """Consecutive missed check-ins before the probe escalates.
+
+    Configurable via ``STAGING_METRICS_SCRAPER_PROBE_FAILURE_THRESHOLD``.
+    Defaults to 3 so that, at a probe run every 5 minutes, the probe only
+    escalates after a sustained gap rather than on a single missed scrape.
+    """
+    raw = getattr(
+        settings, "STAGING_METRICS_SCRAPER_PROBE_FAILURE_THRESHOLD", 3
+    )
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = 3
+    return max(1, value)
+
+
+# Default probe cadence in seconds. Must mirror the Beat schedule for
+# ``probe_staging_metrics_scraper`` in ``jump/settings_staging.py``
+# (``crontab(minute="*/5")`` → 300s). Only used to translate a failure
+# streak into a human-readable "was silent for ~X" estimate on the resume
+# post — the probe's escalation logic itself never depends on it.
+_METRICS_SCRAPER_PROBE_CADENCE_SECONDS_DEFAULT = 5 * 60
+
+
+def _metrics_scraper_probe_cadence_seconds() -> int:
+    """Probe cadence in seconds, used to estimate silent-window length.
+
+    The resume post reports how long the scraper was silent as
+    ``streak × cadence``. The cadence lives in the Beat schedule, not in
+    code, so it is exposed here (overridable via
+    ``STAGING_METRICS_SCRAPER_PROBE_CADENCE_SECONDS``) to keep the estimate
+    accurate if a deployment retunes the schedule — a wrong cadence only
+    skews the cosmetic duration text, never whether the probe escalates.
+    """
+    raw = getattr(
+        settings,
+        "STAGING_METRICS_SCRAPER_PROBE_CADENCE_SECONDS",
+        _METRICS_SCRAPER_PROBE_CADENCE_SECONDS_DEFAULT,
+    )
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = _METRICS_SCRAPER_PROBE_CADENCE_SECONDS_DEFAULT
+    return max(1, value)
+
+
+# Default lookback window over which a single successful scrape counts as
+# "checking in". 15 minutes matches the deadman rules' window (30× the 30s
+# scrape_interval) so the probe and the MetricsScrape* alerts agree on what
+# "checking in" means.
+_METRICS_SCRAPER_PROBE_LOOKBACK_SECONDS_DEFAULT = 15 * 60
+
+
+def _metrics_scraper_probe_lookback_seconds() -> int:
+    """Window over which one successful scrape counts as "checking in".
+
+    Overridable via ``STAGING_METRICS_SCRAPER_PROBE_LOOKBACK_SECONDS``.
+    Defaults to 15m to match the deadman rules so the probe and the
+    ``MetricsScrape*`` alerts do not disagree about whether the scraper is
+    silent.
+    """
+    raw = getattr(
+        settings,
+        "STAGING_METRICS_SCRAPER_PROBE_LOOKBACK_SECONDS",
+        _METRICS_SCRAPER_PROBE_LOOKBACK_SECONDS_DEFAULT,
+    )
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = _METRICS_SCRAPER_PROBE_LOOKBACK_SECONDS_DEFAULT
+    return max(60, value)
+
+
+def _probe_metrics_scraper_checkin() -> None:
+    """Confirm Prometheus has successfully scraped /api/v1/metrics recently.
+
+    Raises on "not checking in" — and on Prometheus being unreachable,
+    since without Prometheus we cannot prove the scraper checked in either
+    way, so treating that as a pass would re-introduce the blind spot.
+    Mirrors the two deadman shapes so the escalation message names the
+    actual failure mode:
+
+      * No ``up`` series for the job at all → Prometheus is not even
+        attempting the scrape (job removed, target list empty, config
+        never loaded) — the ``MetricsScrapeAbsent`` shape.
+      * ``up`` exists but has been 0 for the whole lookback window →
+        scrapes are attempted but every one fails; post-auth-gate the
+        dominant cause is a 404 from a wrong/missing ``METRICS_SCRAPE_TOKEN``
+        or a wrong-network scraper — the ``MetricsScrapeFailing`` shape.
+
+    A success (at least one successful scrape in the window) returns None.
+    """
+    base = _prometheus_base_url()
+    if not base:
+        raise RuntimeError(
+            "STAGING_PROMETHEUS_URL is not configured; the metrics-scraper "
+            "check-in probe cannot reach Prometheus to verify the scrape."
+        )
+    job = _metrics_scrape_job()
+    window = _metrics_scraper_probe_lookback_seconds()
+    selector = f'max_over_time(up{{job="{job}"}}[{window}s])'
+    url = base.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode(
+        {"query": selector}
+    )
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        raise RuntimeError(
+            f"Prometheus unreachable while checking the metrics-scraper "
+            f"check-in ({selector}): {exc!r}"
+        ) from exc
+    if not isinstance(payload, dict) or payload.get("status") != "success":
+        raise RuntimeError(
+            f"Prometheus /api/v1/query for {selector} returned a non-success "
+            f"response: {payload!r}; cannot confirm the scraper is checking "
+            f"in."
+        )
+    result = ((payload.get("data") or {}).get("result")) or []
+    if not result:
+        raise RuntimeError(
+            f'No `up` series for job="{job}" in the last {window // 60}m — '
+            f"Prometheus is not even attempting to scrape /api/v1/metrics "
+            f"(scrape job removed, target list empty, or config never "
+            f"loaded). audit_record_failures_total cannot be collected while "
+            f"this is true."
+        )
+    # ``max_over_time`` collapses the window to a single value per series:
+    # any series whose max is 1 means the scraper checked in at least once.
+    for series in result:
+        value = series.get("value") or [None, None]
+        if str(value[1]) == "1":
+            return
+    raise RuntimeError(
+        f'job="{job}" has `up` series but every scrape in the last '
+        f"{window // 60}m failed (max up==0) — Prometheus is attempting the "
+        f"scrape but each one bounces off /api/v1/metrics (post-auth-gate "
+        f"usually a 404 from a wrong/missing METRICS_SCRAPE_TOKEN, or a "
+        f"wrong-network scraper). No audit counters are being collected."
+    )
+
+
+def _deliver_metrics_scraper_probe_post(message: str, *, kind: str) -> None:
+    """Best-effort POST of a scraper-probe message to the drill channel.
+
+    Shared by the missed-check-in and resumed posts. On webhook delivery
+    error bumps ``staging_metrics_scraper_probe_webhook_failures_total`` so
+    a broken webhook still leaves a breadcrumb a remote-write / federated
+    long-term store can see — the local scrape it would otherwise rely on
+    is exactly the thing this probe watches going silent. An unset webhook
+    is logged loudly rather than silently swallowed.
+    """
+    webhook = _drill_webhook_url()
+    if not webhook:
+        logger.error(
+            "Staging metrics-scraper probe %s message could not be "
+            "delivered; STAGING_DRILL_WEBHOOK_URL is unset. Message would "
+            "have been: %s", kind, message,
+        )
+        return
+    body = json.dumps({"text": message}).encode("utf-8")
+    req = urllib.request.Request(
+        webhook,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
+    except (urllib.error.URLError, TimeoutError) as exc:
+        staging_metrics_scraper_probe_webhook_failures_total.inc()
+        logger.exception(
+            "Failed to post staging metrics-scraper probe %s to drill "
+            "channel; incremented "
+            "staging_metrics_scraper_probe_webhook_failures_total so a "
+            "remote-write / federated store still surfaces this: %s",
+            kind, exc,
+        )
+
+
+def _post_metrics_scraper_probe_failure(
+    streak: int, threshold: int, last_error: str
+) -> None:
+    """POST the distinct "metrics scraper MISSED CHECK-IN" message.
+
+    Worded differently from the Alertmanager-probe, Prometheus-probe,
+    canary, and routing-check messages so an on-call lead skimming the
+    drill channel can tell at a glance that *the scrape of /api/v1/metrics*
+    went silent — a distinct failure mode that quietly renders the
+    AuditRecordFailures* alerts un-fireable (their counter stops being
+    collected) even though Prometheus and Alertmanager are both up.
+    """
+    job = _metrics_scrape_job()
+    base = (_prometheus_base_url() or "").rstrip("/")
+    link = base if base else "(STAGING_PROMETHEUS_URL unset)"
+    message = (
+        f":rotating_light: Staging metrics scraper MISSED CHECK-IN "
+        f"(no successful scrape of /api/v1/metrics for {streak} consecutive "
+        f"probes, threshold={threshold}).\n"
+        f"Last check: {last_error}\n"
+        f"Staging Prometheus: {link}\n"
+        f"This is NOT a canary / routing / Alertmanager / Prometheus-server "
+        f'regression — Prometheus is up but its scrape of /api/v1/metrics '
+        f'(job="{job}") is not landing, so audit_record_failures_total and '
+        f"the *_webhook_failures_total fallback counters stop advancing and "
+        f"the AuditRecordFailures* alerts quietly become un-fireable. "
+        f"Post-auth-gate the dominant cause is a wrong/missing "
+        f"METRICS_SCRAPE_TOKEN (404) or a wrong-network scraper. See "
+        f"ops/README.md → 'Metrics-scraper check-in' and "
+        f"runbooks/audit-trail-failures.md → 'Metrics scraper not checking "
+        f"in'."
+    )
+    logger.error(
+        "staging metrics-scraper check-in probe FAILED %d consecutive times "
+        "(threshold=%d): %s", streak, threshold, last_error,
+    )
+    _deliver_metrics_scraper_probe_post(message, kind="failure")
+
+
+def _post_metrics_scraper_probe_recovery(streak: int, threshold: int) -> None:
+    """POST the distinct "metrics scraper check-ins RESUMED" message.
+
+    Sent on the first successful check-in after a streak that had already
+    crossed ``threshold`` (so a single transient scrape blip still resumes
+    silently). Worded distinctly from BOTH the missed-check-in post and the
+    Alertmanager / Prometheus recovery posts and the canary success so a
+    drill-channel skim makes the silent→checking-in transition obvious and
+    closes the loop on the deadman alert without ops having to infer the
+    scraper came back from the absence of new pages.
+    """
+    cadence = _metrics_scraper_probe_cadence_seconds()
+    duration = _format_outage_duration(streak * cadence)
+    job = _metrics_scrape_job()
+    base = (_prometheus_base_url() or "").rstrip("/")
+    link = base if base else "(STAGING_PROMETHEUS_URL unset)"
+    message = (
+        f":white_check_mark: Staging metrics scraper check-ins RESUMED "
+        f"(was silent for {duration}).\n"
+        f'Prometheus is successfully scraping /api/v1/metrics (job="{job}") '
+        f"again after {streak} consecutive missed check-ins "
+        f"(threshold={threshold}, ~{cadence // 60}m cadence).\n"
+        f"Staging Prometheus: {link}\n"
+        f"This closes the earlier 'metrics scraper MISSED CHECK-IN' post — "
+        f"it is NOT a Prometheus-server or Alertmanager recovery, a canary "
+        f"success, or a routing-check result. audit_record_failures_total is "
+        f"being collected again, so the AuditRecordFailures* alerts can fire "
+        f"once more; any audit-trail regression hidden during the silent "
+        f"window is now visible. See ops/README.md → 'Metrics-scraper "
+        f"check-in'."
+    )
+    logger.warning(
+        "staging metrics-scraper check-in probe RESUMED after %d consecutive "
+        "missed check-ins (threshold=%d, silent %s)",
+        streak, threshold, duration,
+    )
+    _deliver_metrics_scraper_probe_post(message, kind="recovery")
+
+
+@shared_task(name="apps.common.tasks.probe_staging_metrics_scraper")
+def probe_staging_metrics_scraper() -> str:
+    """Probe the metrics-scraper check-in and escalate after sustained gaps.
+
+    Runs on a short cadence (see Beat schedule in
+    ``jump/settings_staging.py``). Tracks consecutive missed check-ins in
+    the Django cache so the streak survives Celery worker restarts. Posts a
+    distinct "missed check-in" message to the drill channel only after
+    ``STAGING_METRICS_SCRAPER_PROBE_FAILURE_THRESHOLD`` consecutive missed
+    check-ins, then re-posts every additional threshold-worth of misses so
+    a multi-day outage produces a steady low-volume signal rather than a
+    per-run flood.
+
+    On the first successful check-in after a streak that had crossed the
+    threshold, posts a distinct "check-ins RESUMED (was silent for ~X)"
+    message that closes the loop on the deadman alert. A streak that never
+    crossed the threshold (a transient scrape blip) resumes silently. On
+    any successful check-in the streak resets to zero.
+    """
+    threshold = _metrics_scraper_probe_failure_threshold()
+    try:
+        _probe_metrics_scraper_checkin()
+    except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError) as exc:
+        # ``cache.incr`` requires the key to already exist; seed it on the
+        # first missed check-in of a streak.
+        try:
+            streak = cache.incr(_METRICS_SCRAPER_PROBE_FAILURE_STREAK_CACHE_KEY)
+        except ValueError:
+            streak = 1
+            cache.set(
+                _METRICS_SCRAPER_PROBE_FAILURE_STREAK_CACHE_KEY,
+                streak,
+                _METRICS_SCRAPER_PROBE_STREAK_TTL_SECONDS,
+            )
+        logger.warning(
+            "staging metrics-scraper check-in probe missed (streak=%d, "
+            "threshold=%d): %s", streak, threshold, exc,
+        )
+        # Post when first crossing the threshold, then once every
+        # ``threshold`` consecutive misses after that — bounded volume
+        # regardless of how long the scraper stays silent.
+        if streak >= threshold and streak % threshold == 0:
+            _post_metrics_scraper_probe_failure(streak, threshold, repr(exc))
+            return f"failed:posted:streak={streak}"
+        return f"failed:streak={streak}"
+
+    # Read the streak BEFORE clearing it: a success that ends a streak which
+    # had already crossed the threshold must close the loop on the earlier
+    # "missed check-in" post (and the deadman alert) with a distinct
+    # "RESUMED" message. A streak that never crossed the threshold (a single
+    # transient scrape blip that never posted) resumes silently — no
+    # on-call noise.
+    prior = cache.get(_METRICS_SCRAPER_PROBE_FAILURE_STREAK_CACHE_KEY)
+    cache.delete(_METRICS_SCRAPER_PROBE_FAILURE_STREAK_CACHE_KEY)
+    try:
+        prior_streak = int(prior) if prior is not None else 0
+    except (TypeError, ValueError):
+        prior_streak = 0
+    if prior_streak >= threshold:
+        _post_metrics_scraper_probe_recovery(prior_streak, threshold)
+        logger.info(
+            "staging metrics-scraper check-in probe ok (resumed after "
+            "streak=%d)", prior_streak,
+        )
+        return f"ok:resumed:streak={prior_streak}"
+    logger.info("staging metrics-scraper check-in probe ok (streak reset)")
     return "ok"
 
 

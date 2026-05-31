@@ -77,6 +77,27 @@ staging_prometheus_probe_webhook_failures_total = Counter(
     "webhook.",
 )
 
+# Secondary escalation path for the staging metrics-scraper check-in
+# probe. The Prometheus deadman rules (MetricsScrapeAbsent /
+# MetricsScrapeFailing) already fire when Prometheus stops successfully
+# scraping /api/v1/metrics, but they only say the scraper went silent;
+# the probe (``apps.common.tasks.probe_staging_metrics_scraper``) closes
+# the loop with a distinct "check-ins RESUMED" message when the scrape
+# recovers. Its primary delivery channel is a POST to
+# STAGING_DRILL_WEBHOOK_URL; if that webhook itself is broken (DNS error,
+# 5xx, wrong URL) ops would never learn the scraper went silent or came
+# back. Incrementing this counter on every probe-webhook delivery failure
+# means a "scraper missed check-in AND drill webhook broken" correlated
+# outage still leaves a breadcrumb a remote-write / federated long-term
+# store can see (the local scrape it would otherwise rely on is exactly
+# the thing that is down).
+staging_metrics_scraper_probe_webhook_failures_total = Counter(
+    "staging_metrics_scraper_probe_webhook_failures_total",
+    "Number of times the staging metrics-scraper check-in probe failed to "
+    "deliver its missed-check-in / resumed notification to the drill-channel "
+    "webhook.",
+)
+
 # External liveness signal for the routing-check heartbeat watchdog.
 # The watchdog (``check_canary_routing_check_heartbeat``) protects the
 # two routing-check Beat entries from going silent, but the watchdog is

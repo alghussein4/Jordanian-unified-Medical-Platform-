@@ -116,6 +116,26 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.common.tasks.probe_staging_prometheus",
         "schedule": crontab(minute="*/5"),
     },
+    # Staging metrics-scraper check-in probe. Runs every 5 minutes,
+    # tracks consecutive missed check-ins in the Django cache, and posts a
+    # distinct "metrics scraper MISSED CHECK-IN" message to the drill
+    # channel only after STAGING_METRICS_SCRAPER_PROBE_FAILURE_THRESHOLD
+    # (default 3) consecutive misses. On the first successful check-in
+    # after a streak that crossed the threshold it posts a distinct
+    # "check-ins RESUMED (was silent for ~X)" message — the close-the-loop
+    # signal the Prometheus deadman rules (MetricsScrapeAbsent /
+    # MetricsScrapeFailing) cannot send on their own (they only fire when
+    # the scrape goes silent, never when it comes back).
+    #
+    # Independent of the Prometheus uptime probe on purpose: Prometheus
+    # itself can be perfectly healthy while its scrape of /api/v1/metrics
+    # silently fails (bad METRICS_SCRAPE_TOKEN, wrong network), which is a
+    # distinct outage with a distinct fix. See ops/README.md →
+    # "Metrics-scraper check-in".
+    "staging-metrics-scraper-probe": {
+        "task": "apps.common.tasks.probe_staging_metrics_scraper",
+        "schedule": crontab(minute="*/5"),
+    },
     # Routing-check liveness watchdog. Each of the two routing-check
     # Beat entries above only protects against silent route-config
     # drift if it actually runs — if Celery Beat is stopped, the
@@ -272,6 +292,52 @@ STAGING_PROMETHEUS_PROBE_FAILURE_THRESHOLD = int(
 # both at once.
 STAGING_PROMETHEUS_PROBE_CADENCE_SECONDS = int(
     os.environ.get("STAGING_PROMETHEUS_PROBE_CADENCE_SECONDS", str(5 * 60))
+)
+
+# Prometheus scrape job whose synthetic ``up`` series proves
+# /api/v1/metrics is being scraped, used by
+# ``apps.common.tasks.probe_staging_metrics_scraper``. Defaults to
+# "jump-backend-audit-metrics" to match the job the deadman rules watch
+# (``up{job="jump-backend-audit-metrics"}`` in
+# ops/prometheus/audit_alerts.yml). Override here only if the staging
+# Prometheus scrape config names that job differently.
+STAGING_METRICS_SCRAPE_JOB = (
+    os.environ.get("STAGING_METRICS_SCRAPE_JOB") or None
+)
+
+# Number of consecutive missed check-ins (no successful scrape of
+# /api/v1/metrics) before ``apps.common.tasks.probe_staging_metrics_scraper``
+# posts a distinct "metrics scraper MISSED CHECK-IN" message to the drill
+# channel. At the default 5-minute probe cadence the default of 3
+# corresponds to ~15 minutes of sustained silence — long enough to ignore
+# a transient scrape blip, short enough to surface a misconfigured scraper
+# (bad METRICS_SCRAPE_TOKEN, wrong network) quickly. Uses the same
+# STAGING_PROMETHEUS_URL as the Prometheus probe and canary.
+STAGING_METRICS_SCRAPER_PROBE_FAILURE_THRESHOLD = int(
+    os.environ.get("STAGING_METRICS_SCRAPER_PROBE_FAILURE_THRESHOLD", "3")
+)
+
+# Metrics-scraper probe cadence in seconds. MUST match the Beat schedule
+# above (``crontab(minute="*/5")`` → 300s). Only used to translate a
+# missed-check-in streak into the "was silent for ~X" estimate on the
+# resume post — the escalation logic itself never depends on it, so a
+# stale value here only skews the cosmetic duration text, never whether
+# the probe posts. Kept in sync with the schedule here so retuning the
+# cadence updates both at once.
+STAGING_METRICS_SCRAPER_PROBE_CADENCE_SECONDS = int(
+    os.environ.get(
+        "STAGING_METRICS_SCRAPER_PROBE_CADENCE_SECONDS", str(5 * 60)
+    )
+)
+
+# Lookback window (in seconds) over which a single successful scrape
+# counts as the scraper "checking in". Defaults to 15 minutes to match
+# the deadman rules' window (30× the 30s scrape_interval) so the probe and
+# the MetricsScrape* alerts agree on what "checking in" means.
+STAGING_METRICS_SCRAPER_PROBE_LOOKBACK_SECONDS = int(
+    os.environ.get(
+        "STAGING_METRICS_SCRAPER_PROBE_LOOKBACK_SECONDS", str(15 * 60)
+    )
 )
 
 # Maximum age (in seconds) of a routing check's last successful run

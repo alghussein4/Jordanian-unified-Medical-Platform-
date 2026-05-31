@@ -816,6 +816,48 @@ and how to **re-point the scraper** — lives in
 [`runbooks/audit-trail-failures.md`](./runbooks/audit-trail-failures.md#metrics-scraper-not-checking-in),
 which the alerts' `runbook` annotations point at.
 
+The deadman rules only tell ops the scraper **went silent** — when the
+scrape recovers they simply stop firing, so on-call is left to infer
+from the absence of a new page that counters are flowing again. To close
+that loop the same way the Alertmanager and Prometheus uptime probes do
+for their dependencies, `apps.common.tasks.probe_staging_metrics_scraper`
+runs on its own Beat schedule every **5 minutes** (registered in
+`jump/settings_staging.py` as `staging-metrics-scraper-probe`,
+independent of the Prometheus probe and the canaries on purpose — a
+healthy Prometheus can still be failing to scrape `/api/v1/metrics`):
+
+- Queries `max_over_time(up{job="jump-backend-audit-metrics"}[15m])`
+  against `STAGING_PROMETHEUS_URL` (the job and lookback are overridable
+  via `STAGING_METRICS_SCRAPE_JOB` /
+  `STAGING_METRICS_SCRAPER_PROBE_LOOKBACK_SECONDS`; the 15m default
+  matches the deadman window). At least one `up==1` in the window is a
+  **check-in**; an empty result (absent shape) or all-zero (failing
+  shape) is a **missed check-in**, and an unreachable Prometheus / unset
+  URL is treated as a miss too — without Prometheus the probe cannot
+  prove the scraper checked in.
+- Tracks consecutive missed check-ins in the shared Django cache (Redis)
+  so the streak survives Celery worker restarts.
+- After `STAGING_METRICS_SCRAPER_PROBE_FAILURE_THRESHOLD` consecutive
+  misses (default `3` → ~15 minutes of silence at the 5-minute cadence)
+  posts a distinct **"Staging metrics scraper MISSED CHECK-IN"** message
+  to the drill channel, then re-posts every additional threshold-worth of
+  misses (bounded volume during a multi-day outage).
+- On the first successful check-in after a streak that **crossed the
+  threshold**, posts a distinct **"Staging metrics scraper check-ins
+  RESUMED (was silent for ~X)"** message — the close-the-loop signal the
+  deadman rules cannot send, with the silent-window length derived from
+  streak × cadence (`STAGING_METRICS_SCRAPER_PROBE_CADENCE_SECONDS`, kept
+  in sync with the Beat schedule). A streak that **never** crossed the
+  threshold (a transient scrape blip) resets silently — no on-call noise.
+- Bumps `staging_metrics_scraper_probe_webhook_failures_total` on
+  drill-channel POST errors — the breadcrumb a remote-write / federated
+  store can still surface for the correlated "scraper silent AND drill
+  webhook broken" outage.
+
+Override `STAGING_METRICS_SCRAPER_PROBE_FAILURE_THRESHOLD` to tune the
+noise/latency tradeoff; as with the other probes, pausing the canary
+Beat entries does NOT pause this probe.
+
 ### Staging Prometheus uptime probe
 
 The nightly canary's "scrape target down" pre-check
