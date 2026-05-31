@@ -104,6 +104,27 @@ PROMQL_KEYWORDS = {
 }
 NON_METRIC = PROMQL_FUNCTIONS | PROMQL_AGGREGATORS | PROMQL_KEYWORDS
 
+
+# Metrics Prometheus itself synthesizes — never exported by any backend
+# ``/metrics`` endpoint, but always available to rules and dashboards:
+#   * ``up`` and the ``scrape_*`` family are emitted by Prometheus for every
+#     scrape target, so scrape-health alerts (target down / absent, e.g.
+#     ``absent(up{job="..."})``) reference them by design.
+#   * ``ALERTS`` / ``ALERTS_FOR_STATE`` are produced by the alerting engine.
+# Without this exemption a legitimate scrape-down alert would be reported as
+# referencing an "unexported" metric and fail the lint, which is exactly the
+# kind of false positive that would pressure someone to weaken the check.
+PROMETHEUS_SYNTHETIC_METRICS = {
+    "up",
+    "scrape_duration_seconds",
+    "scrape_samples_scraped",
+    "scrape_samples_post_metric_relabeling",
+    "scrape_series_added",
+    "scrape_timeout_seconds",
+    "ALERTS",
+    "ALERTS_FOR_STATE",
+}
+
 MODIFIER_CLAUSE = re.compile(
     r"\b(?:by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)"
 )
@@ -268,7 +289,12 @@ def check_references(
     for ref in references:
         print(f"  {ref['file'].name}: {ref['location']} -> {ref['metric']}")
 
-    missing = [r for r in references if r["metric"] not in exported]
+    missing = [
+        r
+        for r in references
+        if r["metric"] not in exported
+        and r["metric"] not in PROMETHEUS_SYNTHETIC_METRICS
+    ]
     if missing:
         print(
             f"\n::error::{source.capitalize()}(s) reference metric(s) the "
