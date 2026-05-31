@@ -408,6 +408,16 @@ class UrgencyWritePermissionTest(TestCase):
         self.patient.refresh_from_db()
         self.assertEqual(self.patient.urgency, "routine")
 
+    def test_lab_tech_cannot_send_urgency_even_if_unchanged(self):
+        # An unauthorized role must be rejected for *any* request that carries
+        # the urgency key, even when the value matches the current one — the
+        # role simply has no write authority over the triage flag.
+        auth(self.client, self.labtech)
+        resp = self.client.patch(self.url, {"urgency": "routine"}, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.patient.refresh_from_db()
+        self.assertEqual(self.patient.urgency, "routine")
+
     def test_lab_tech_can_still_patch_other_fields(self):
         auth(self.client, self.labtech)
         resp = self.client.patch(self.url, {"governorate": "Irbid"}, format="json")

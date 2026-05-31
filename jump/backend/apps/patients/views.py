@@ -93,7 +93,6 @@ class PatientViewSet(viewsets.ModelViewSet):
         # together (or rolls both back).
         if (
             "urgency" in request.data
-            and request.data.get("urgency") != patient.urgency
             and request.user.role not in URGENCY_WRITER_ROLES
         ):
             raise PermissionDenied(
