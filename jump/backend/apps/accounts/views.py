@@ -8,11 +8,13 @@ from apps.common.audit import record as audit_record
 from apps.common.permissions import IsMoh
 
 from .admin_serializers import UserAdminCreateSerializer, UserAdminListSerializer
+from .emails import send_credentials_email
 from .models import Hospital, MohHospitalAssignment, User
 from .serializers import (
     HospitalSerializer,
     JumpTokenObtainPairSerializer,
     MohHospitalAssignmentSerializer,
+    SignupSerializer,
     UserSerializer,
 )
 
@@ -75,6 +77,69 @@ class RegisterView(generics.CreateAPIView):
         if generated_password:
             out["generated_password"] = generated_password
         return Response(out, status=status.HTTP_201_CREATED)
+
+
+class SignupView(generics.CreateAPIView):
+    """Public account self-registration at /api/v1/auth/signup.
+
+    Open to anyone. Creates a PATIENT or hospital-staff account (never MoH),
+    generates a username, and emails login credentials to the registrant.
+    """
+
+    serializer_class = SignupSerializer
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "signup"
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            user = serializer.save()
+            audit_record(
+                request,
+                "user.signup",
+                "User",
+                user.id,
+                after={
+                    "id": user.id,
+                    "email": user.email,
+                    "username": user.username,
+                    "role": user.role,
+                    "hospital_id": user.hospital_id,
+                },
+            )
+        email_sent = send_credentials_email(
+            to_email=user.email,
+            full_name=user.full_name,
+            username=user.username,
+            login_email=user.email,
+            password=getattr(serializer, "_raw_password", ""),
+            role=user.get_role_display(),
+        )
+        pending = getattr(serializer, "_pending_activation", False)
+        if pending:
+            detail = (
+                "Account created and is pending administrator approval. You will "
+                "be able to sign in once your hospital activates your account."
+            )
+        elif email_sent:
+            detail = "Account created. Your login credentials have been emailed to you."
+        else:
+            detail = (
+                "Account created, but the credentials email could not be sent. "
+                "Please contact support or use password recovery."
+            )
+        return Response(
+            {
+                "detail": detail,
+                "username": user.username,
+                "email": user.email,
+                "email_sent": email_sent,
+                "pending_activation": pending,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class NeurologistsAtMyHospitalView(generics.ListAPIView):

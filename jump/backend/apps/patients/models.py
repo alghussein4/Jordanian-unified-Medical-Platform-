@@ -149,6 +149,66 @@ class ClinicalNote(models.Model):
         return f"{self.kind} — {self.patient}"
 
 
+TRANSPLANT_ORGAN_CHOICES = (
+    ("kidney", "Kidney"),
+    ("liver", "Liver"),
+)
+
+TRANSPLANT_DONOR_SOURCE = (
+    ("deceased", "Deceased Donor"),
+    ("living", "Living Donor"),
+)
+
+
+class TransplantProfile(models.Model):
+    """Post-transplant clinical record for a recipient.
+
+    Captures the transplant event plus the latest graft-monitoring labs that
+    the graft-health scoring engine consumes. Scope is KIDNEY + LIVER only.
+    One profile per patient (a patient may have at most one functioning graft
+    tracked here for the demo).
+    """
+
+    patient = models.OneToOneField(
+        Patient, on_delete=models.CASCADE, related_name="transplant_profile"
+    )
+    organ = models.CharField(max_length=16, choices=TRANSPLANT_ORGAN_CHOICES)
+    transplant_date = models.DateField(null=True, blank=True)
+    donor_source = models.CharField(
+        max_length=16, choices=TRANSPLANT_DONOR_SOURCE, default="deceased"
+    )
+    donor_age = models.IntegerField(null=True, blank=True)
+    hla_mismatches = models.IntegerField(null=True, blank=True)  # 0–6
+    cold_ischemia_hours = models.FloatField(null=True, blank=True)
+    immunosuppression = models.JSONField(default=list, blank=True)
+
+    # ── Graft-monitoring labs (latest values) ──
+    # Kidney:
+    baseline_creatinine = models.FloatField(null=True, blank=True)  # mg/dL, nadir post-Tx
+    current_creatinine = models.FloatField(null=True, blank=True)   # mg/dL
+    current_egfr = models.FloatField(null=True, blank=True)         # mL/min/1.73m²
+    # Liver:
+    current_bilirubin = models.FloatField(null=True, blank=True)    # mg/dL
+    current_alt = models.FloatField(null=True, blank=True)          # U/L
+    current_ast = models.FloatField(null=True, blank=True)          # U/L
+    current_albumin = models.FloatField(null=True, blank=True)      # g/dL
+    current_inr = models.FloatField(null=True, blank=True)          # INR
+    # Shared immunosuppression monitoring:
+    tacrolimus_level = models.FloatField(null=True, blank=True)     # ng/mL trough
+    rejection_episodes = models.IntegerField(default=0)
+    last_biopsy_date = models.DateField(null=True, blank=True)
+    last_labs_at = models.DateTimeField(null=True, blank=True)
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-transplant_date"]
+
+    def __str__(self):
+        return f"{self.get_organ_display()} transplant — {self.patient}"
+
+
 class Relative(models.Model):
     patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name="relatives")
     full_name = models.CharField(max_length=200)

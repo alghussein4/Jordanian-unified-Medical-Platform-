@@ -9,6 +9,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 
+from apps.accounts.emails import send_donor_certificate_email
 from apps.accounts.models import Hospital, User
 from apps.common.audit import record
 from apps.coordination.models import WaitingListEntry, Donor, Match
@@ -107,6 +108,21 @@ def verify(request):
             obj.id,
             after={"id": obj.id, "verified": True},
         )
+
+    # Email the official donor certificate PDF to the donor's own address.
+    # Best-effort: a failure here must not undo the verification above.
+    try:
+        from .certificate import generate_donor_certificate
+
+        pdf_bytes = generate_donor_certificate(obj)
+        send_donor_certificate_email(
+            to_email=obj.email,
+            full_name=obj.full_name,
+            pdf_bytes=pdf_bytes,
+            filename=f"jump-donor-certificate-{obj.id}.pdf",
+        )
+    except Exception:
+        pass
 
     return Response(
         {

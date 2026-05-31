@@ -22,10 +22,11 @@ export default function Surveillance() {
   const [util, setUtil] = useState([]);
   const [mort, setMort] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [hospitals, setHospitals] = useState([]);
+  const [scope, setScope] = useState("");
 
   useEffect(() => {
     Promise.all([
-      api.get("/surveillance/hospitals").then((r)=>setSnapshots(r.data)),
       api.get("/surveillance/outbreaks").then((r)=>setOutbreaks(r.data)),
       api.get("/surveillance/governorates").then((r)=>setGovs(r.data)),
       api.get("/surveillance/utilization").then((r)=>setUtil(r.data)),
@@ -33,10 +34,18 @@ export default function Surveillance() {
     ]).finally(()=>setLoading(false));
   }, []);
 
+  // Readiness snapshots are re-fetched whenever the MoH hospital scope changes
+  // so a single facility can be isolated via the backend ?hospital= filter.
+  useEffect(() => {
+    const url = scope ? `/surveillance/hospitals?hospital=${scope}` : "/surveillance/hospitals";
+    api.get(url).then((r) => setSnapshots(r.data)).catch(() => setSnapshots([]));
+  }, [scope]);
+
   // attach hospital lat/lng from snapshots' hospital field already; we have name, governorate. Need lat/lng. Patch by querying hospitals separately.
   const [hospitalCoords, setHospitalCoords] = useState({});
   useEffect(() => {
     api.get("/hospitals").then((r) => {
+      setHospitals(r.data || []);
       const map = {};
       for (const h of r.data) map[h.id] = { lat: h.lat, lng: h.lng };
       setHospitalCoords(map);
@@ -87,7 +96,27 @@ export default function Surveillance() {
       <PageHeader
         title={t("nav_surveillance")}
         subtitle="National view: hospital readiness, outbreaks, utilisation, mortality."
+        right={
+          <div className="flex items-center gap-2">
+            <span className="text-xs uppercase tracking-wider text-muted">Hospital scope</span>
+            <select
+              value={scope}
+              onChange={(e) => setScope(e.target.value)}
+              className="w-56"
+            >
+              <option value="">All hospitals (national)</option>
+              {hospitals.map((h) => (
+                <option key={h.id} value={h.id}>{h.name_en || h.name}</option>
+              ))}
+            </select>
+          </div>
+        }
       />
+      {scope !== "" && (
+        <p className="mb-4 -mt-2 text-xs text-[var(--color-primary)]">
+          Readiness scoped to {hospitals.find((h) => String(h.id) === String(scope))?.name_en || "selected hospital"}.
+        </p>
+      )}
 
       {!loading && lowCapacity.length > 0 && (
         <Card className="mb-4 border-[color-mix(in_oklch,var(--color-danger)_45%,transparent)] bg-[color-mix(in_oklch,var(--color-danger)_8%,var(--color-surface))]">

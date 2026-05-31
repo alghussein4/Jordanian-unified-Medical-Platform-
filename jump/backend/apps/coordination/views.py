@@ -8,6 +8,7 @@ from rest_framework.response import Response
 
 from apps.common.audit import record
 from apps.common.permissions import IsMoh
+from apps.common.scoping import apply_moh_hospital_scope
 from apps.notifications import notify
 from apps.patients.models import Patient
 
@@ -197,7 +198,8 @@ class DonorViewSet(viewsets.ModelViewSet):
     permission_classes = [IsMohOrHospitalStaff]
 
     def get_queryset(self):
-        return _hospital_donor_queryset(self.request.user)
+        qs = _hospital_donor_queryset(self.request.user)
+        return apply_moh_hospital_scope(qs, self.request, "registering_hospital")
 
     def _assert_donor_ownership(self, donor):
         user = self.request.user
@@ -257,6 +259,8 @@ class WaitingListView(generics.ListAPIView):
             qs = WaitingListEntry.objects.filter(hospital=user.hospital)
         else:
             return WaitingListEntry.objects.none()
+
+        qs = apply_moh_hospital_scope(qs, self.request, "hospital")
 
         organ = self.request.query_params.get("organ")
         urgency = self.request.query_params.get("urgency")

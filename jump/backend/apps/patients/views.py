@@ -9,7 +9,8 @@ from rest_framework.exceptions import PermissionDenied, NotFound
 from apps.common.permissions import IsMoh, IsHospitalStaff, IsPatient
 from apps.common.audit import record
 from apps.records.models import ExtractedField
-from .models import ClinicalNote, Patient, MedicalHistoryEntry, Relative
+from .models import ClinicalNote, Patient, MedicalHistoryEntry, Relative, TransplantProfile
+from .organ_health_scoring import score_graft
 from .serializers import (
     ClinicalNoteSerializer,
     PatientSerializer,
@@ -131,6 +132,27 @@ class PatientViewSet(viewsets.ModelViewSet):
         self._assert_same_hospital(patient)
         entries = MedicalHistoryEntry.objects.filter(patient=patient)
         return Response(MedicalHistoryEntrySerializer(entries, many=True).data)
+
+    @action(detail=True, methods=["get"], url_path="graft-health")
+    def graft_health(self, request, pk=None):  # pylint: disable=unused-argument
+        """Compute the graft-health score for a transplant recipient.
+
+        Returns 404 with a `has_profile: false` marker when the patient has no
+        TransplantProfile, so the UI can render an empty-state instead of an
+        error.
+        """
+        patient = self.get_object()
+        self._assert_same_hospital(patient)
+        profile = TransplantProfile.objects.filter(patient=patient).first()
+        if not profile:
+            return Response(
+                {"has_profile": False,
+                 "detail": "This patient has no transplant record."},
+                status=404,
+            )
+        report = score_graft(profile)
+        report["has_profile"] = True
+        return Response(report)
 
 
 # ── Patient portal views (PATIENT role, read-only) ────────────────────────────

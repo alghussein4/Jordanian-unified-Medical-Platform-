@@ -15,8 +15,17 @@ const TABS = [
   { key: "imaging",    tk: "pd_tab_imaging" },
   { key: "documents",  tk: "pd_tab_documents" },
   { key: "diagnoses",  tk: "pd_tab_diagnoses" },
+  { key: "graft",      label: "Graft Health" },
   { key: "donor",      tk: "pd_tab_donor" },
 ];
+
+const GRAFT_TONE = {
+  excellent: "success",
+  good: "success",
+  monitor: "info",
+  at_risk: "warning",
+  critical: "danger",
+};
 
 const verdictTone = (v) => {
   switch (v) {
@@ -272,7 +281,7 @@ export default function PatientDetail() {
                 : "border-border hover:bg-elevated"
             }`}
           >
-            {t(tb.tk)}
+            {tb.label || t(tb.tk)}
           </button>
         ))}
       </div>
@@ -349,6 +358,8 @@ export default function PatientDetail() {
           )}
         </Card>
       )}
+
+      {tab === "graft" && <GraftHealthWidget patientId={id} />}
 
       {showAssign && (
         <AssignNeurologistsModal
@@ -499,6 +510,111 @@ function AssignNeurologistsModal({ patient, onClose, onAssigned }) {
             {busy ? t("loading") : t("bd_assign_submit")}
           </Button>
         </div>
+      </Card>
+    </div>
+  );
+}
+
+function GraftHealthWidget({ patientId }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [noProfile, setNoProfile] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setNoProfile(false);
+    api.get(`/patients/${patientId}/graft-health/`)
+      .then((r) => { if (active) setData(r.data); })
+      .catch((e) => {
+        if (!active) return;
+        if (e?.response?.status === 404) setNoProfile(true);
+        else setData(null);
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [patientId]);
+
+  if (loading) return <Card padded><LoadingBlock /></Card>;
+  if (noProfile) {
+    return (
+      <Card padded>
+        <p className="text-sm text-muted">
+          This patient has no transplant record. Graft-health monitoring is
+          available for kidney and liver transplant recipients.
+        </p>
+      </Card>
+    );
+  }
+  if (!data) {
+    return <Card padded><p className="text-sm text-muted">Could not load graft-health data.</p></Card>;
+  }
+
+  const tone = GRAFT_TONE[data.status] || "muted";
+  const ring = {
+    success: "var(--color-success)",
+    info: "var(--color-primary)",
+    warning: "var(--color-warning)",
+    danger: "var(--color-danger)",
+    muted: "var(--color-text-muted)",
+  }[tone];
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <Card padded className="lg:col-span-1">
+        <p className="text-xs uppercase tracking-wider text-muted mb-3">
+          {String(data.organ)} graft health
+        </p>
+        <div className="flex items-center gap-4">
+          <div
+            className="flex h-24 w-24 shrink-0 items-center justify-center rounded-full border-4"
+            style={{ borderColor: ring }}
+          >
+            <span className="text-3xl font-bold">{data.score}</span>
+          </div>
+          <div>
+            <Badge tone={tone}>{data.label}</Badge>
+            <p className="text-xs text-muted mt-2">
+              Transplanted {data.transplant_date || "—"}
+              {data.years_since_transplant != null && (
+                <> · {data.years_since_transplant} yr ago</>
+              )}
+            </p>
+            <p className="text-xs text-muted mt-0.5">
+              Donor: {data.donor_source || "—"} · Rejection episodes:{" "}
+              {data.rejection_episodes ?? 0}
+            </p>
+          </div>
+        </div>
+        {!data.has_recent_labs && (
+          <p className="text-xs text-[var(--color-warning)] mt-4">
+            No recent labs on file — score may be out of date.
+          </p>
+        )}
+      </Card>
+
+      <Card padded className="lg:col-span-2">
+        <h3 className="font-semibold mb-3">Contributing factors</h3>
+        {(!data.factors || data.factors.length === 0) ? (
+          <p className="text-sm text-muted">No factors recorded.</p>
+        ) : (
+          <ul className="space-y-2">
+            {data.factors.map((f, i) => (
+              <li
+                key={i}
+                className="flex items-center justify-between gap-3 border-b border-border last:border-0 pb-2"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">{f.label}</p>
+                  {f.detail && <p className="text-xs text-muted">{f.detail}</p>}
+                </div>
+                <Badge tone={f.impact < 0 ? (f.impact <= -20 ? "danger" : "warning") : "success"}>
+                  {f.impact > 0 ? `+${f.impact}` : f.impact}
+                </Badge>
+              </li>
+            ))}
+          </ul>
+        )}
       </Card>
     </div>
   );

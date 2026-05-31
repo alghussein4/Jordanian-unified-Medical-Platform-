@@ -6,6 +6,7 @@ import { AppLayout } from "./layouts/AppLayout";
 
 import Landing from "./pages/public/Landing.jsx";
 import Register from "./pages/public/Register.jsx";
+import Signup from "./pages/public/Signup.jsx";
 import Card from "./pages/public/Card.jsx";
 import Faq from "./pages/public/Faq.jsx";
 import Awareness from "./pages/public/Awareness.jsx";
@@ -52,6 +53,7 @@ export default function App() {
       <Route path="/portal" element={<Navigate to="/" replace />} />
 
       <Route element={<PublicLayout />}>
+        <Route path="/signup" element={<Signup />} />
         <Route path="/register" element={<Register />} />
         <Route path="/faq" element={<Faq />} />
         <Route path="/awareness" element={<Awareness />} />

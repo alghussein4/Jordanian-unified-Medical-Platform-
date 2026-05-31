@@ -2,6 +2,7 @@ from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
 
 from apps.common.permissions import IsMoh
+from apps.common.scoping import apply_moh_hospital_scope
 
 from .models import (
     Governorate,
@@ -37,7 +38,8 @@ class HospitalReadinessListView(generics.ListAPIView):
             .annotate(latest=Max("id"))
             .values_list("latest", flat=True)
         )
-        return HospitalReadinessSnapshot.objects.filter(id__in=list(latest_ids))
+        qs = HospitalReadinessSnapshot.objects.filter(id__in=list(latest_ids))
+        return apply_moh_hospital_scope(qs, self.request, "hospital")
 
 
 class UtilizationListView(generics.ListAPIView):

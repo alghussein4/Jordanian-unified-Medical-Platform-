@@ -161,6 +161,35 @@ MEDIA_ROOT = BASE_DIR / "media"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+# --- Email / SMTP ---------------------------------------------------------
+# Real Gmail SMTP is used when EMAIL_HOST_USER + EMAIL_HOST_PASSWORD secrets
+# are present (a Gmail address and a 16-char App Password). When they are not
+# set we fall back to the console backend so account-creation and donor
+# certificate flows degrade gracefully in dev instead of raising.
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "smtp.gmail.com")
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "true").lower() == "true"
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "20"))
+DEFAULT_FROM_EMAIL = (
+    os.environ.get("DEFAULT_FROM_EMAIL")
+    or (f"JUMP Platform <{EMAIL_HOST_USER}>" if EMAIL_HOST_USER else "JUMP Platform <no-reply@jump.jo>")
+)
+if EMAIL_HOST_USER and EMAIL_HOST_PASSWORD:
+    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+else:
+    EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+
+# Absolute URL of the public site, used to build login links inside emails.
+# Falls back to the first configured production domain, then localhost.
+FRONTEND_BASE_URL = (
+    os.environ.get("FRONTEND_BASE_URL")
+    or (os.environ.get("REPLIT_DOMAINS", "").split(",")[0].strip() and
+        "https://" + os.environ.get("REPLIT_DOMAINS", "").split(",")[0].strip())
+    or "http://localhost:5000"
+)
+
 # Bearer token required to scrape GET /api/v1/metrics from non-loopback
 # clients. Optional: if unset, only loopback (127.0.0.1 / ::1) requests are
 # allowed, which keeps local dev painless and forces public deployments to
@@ -199,6 +228,7 @@ REST_FRAMEWORK = {
         "login": "5/minute",
         "token_refresh": "10/minute",
         "portal_register": "5/hour",
+        "signup": "10/hour",
     },
 }
 

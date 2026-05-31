@@ -10,6 +10,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 
 from .models import AuditEntry
+from .scoping import apply_moh_hospital_scope
 from .serializers import AuditEntrySerializer
 
 # Loopback addresses are treated as "inside the deployment network": a
@@ -116,5 +117,7 @@ class AuditHistoryView(generics.ListAPIView):
 
         if user.role != "MOH":
             qs = qs.filter(actor_user__hospital=user.hospital)
+        else:
+            qs = apply_moh_hospital_scope(qs, self.request, "actor_user__hospital")
 
         return qs[:300]
