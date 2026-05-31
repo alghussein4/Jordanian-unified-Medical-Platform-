@@ -191,11 +191,21 @@ STAGING_ALERTMANAGER_PROBE_CADENCE_SECONDS = int(
 # points ops at Prometheus rather than Alertmanager.
 STAGING_PROMETHEUS_URL = os.environ.get("STAGING_PROMETHEUS_URL") or None
 
-# Optional override for the Prometheus scrape job name the canary
-# treats as the metrics endpoint. Defaults to "jump-backend" (matches
+# Optional override for the Prometheus scrape job name(s) the canary
+# treats as the metrics endpoint(s). Defaults to "jump-backend" (matches
 # the `service="jump-backend"` label the audit alert rule expression
-# filters on). Override here if the staging Prometheus scrape config
-# uses a different `job:` name for this target.
+# filters on).
+#
+# STAGING_PROMETHEUS_SCRAPE_JOBS (plural) takes a comma-separated list
+# for the case where an audit rule is refactored to span more than one
+# service (e.g. `service=~"jump-backend|jump-worker"`): the canary then
+# verifies EVERY one of those scrape targets, so a dead target the rule
+# covers cannot let the canary pass while the audit metric never rises
+# for that service. STAGING_PROMETHEUS_SCRAPE_JOB (singular) is kept for
+# backwards compatibility and used when the plural form is unset.
+STAGING_PROMETHEUS_SCRAPE_JOBS = (
+    os.environ.get("STAGING_PROMETHEUS_SCRAPE_JOBS") or None
+)
 STAGING_PROMETHEUS_SCRAPE_JOB = (
     os.environ.get("STAGING_PROMETHEUS_SCRAPE_JOB") or None
 )

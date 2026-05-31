@@ -140,6 +140,17 @@ class _FakeClock:
 
 def _prom_up_payload(value: str = "1", job: str = "jump-backend") -> dict:
     """Shape-accurate Prometheus /api/v1/query response for ``up{job=...}``."""
+    return _prom_up_multi({job: value})
+
+
+def _prom_up_multi(job_values: dict) -> dict:
+    """Prometheus /api/v1/query response carrying one `up` series per job.
+
+    ``job_values`` maps each job name to its ``up`` value ("1"/"0"). A
+    job omitted from the mapping contributes no series at all, which is
+    how the "scrape target never discovered" case is simulated for a
+    multi-job selector.
+    """
     return {
         "status": "success",
         "data": {
@@ -149,6 +160,7 @@ def _prom_up_payload(value: str = "1", job: str = "jump-backend") -> dict:
                     "metric": {"__name__": "up", "job": job, "instance": "x:9100"},
                     "value": [1716_000_000.0, value],
                 }
+                for job, value in job_values.items()
             ],
         },
     }
@@ -478,6 +490,73 @@ class RunAuditAlertCanaryTests(SimpleTestCase):
         self.assertEqual(result, "ok")
         self.assertEqual(self.webhook_calls, [])
 
+    # (h) Multi-service rule: the canary is configured to watch two
+    # scrape jobs (e.g. a rule refactored to
+    # service=~"jump-backend|jump-worker"). One target is up, the other
+    # down → the canary must fail fast and name the SPECIFIC down target,
+    # not just pass because one of the two happened to be healthy.
+    @override_settings(
+        STAGING_PROMETHEUS_URL="https://prom.staging.example.test",
+        STAGING_PROMETHEUS_SCRAPE_JOBS=["jump-backend", "jump-worker"],
+    )
+    def test_multi_job_one_target_down_fails_and_names_it(self) -> None:
+        self._install_urlopen(
+            [[]],
+            prom_sequence=[
+                _prom_up_multi({"jump-backend": "1", "jump-worker": "0"}),
+            ],
+        )
+
+        result = run_audit_alert_canary()
+
+        self.assertEqual(result, "failed:scrape_target_down")
+        self.assertEqual(len(self.webhook_calls), 1)
+        msg = self.webhook_calls[0]["body"]["text"]
+        # The specific dead target is named; the healthy one is not the
+        # subject of the failure.
+        self.assertIn('job="jump-worker"', msg)
+        self.assertIn("scrape target", msg.lower())
+
+    # (h′) Multi-service rule: one of the two configured jobs has no
+    # `up` samples at all (scrape config never loaded it / wrong job
+    # name). The canary must fail fast naming the missing target rather
+    # than passing because the other job is healthy.
+    @override_settings(
+        STAGING_PROMETHEUS_URL="https://prom.staging.example.test",
+        STAGING_PROMETHEUS_SCRAPE_JOBS=["jump-backend", "jump-worker"],
+    )
+    def test_multi_job_missing_target_fails_and_names_it(self) -> None:
+        self._install_urlopen(
+            [[]],
+            prom_sequence=[_prom_up_multi({"jump-backend": "1"})],
+        )
+
+        result = run_audit_alert_canary()
+
+        self.assertEqual(result, "failed:scrape_target_down")
+        self.assertEqual(len(self.webhook_calls), 1)
+        msg = self.webhook_calls[0]["body"]["text"]
+        self.assertIn('job="jump-worker"', msg)
+
+    # (h″) Multi-service rule: every configured target healthy → the
+    # happy path is preserved end-to-end.
+    @override_settings(
+        STAGING_PROMETHEUS_URL="https://prom.staging.example.test",
+        STAGING_PROMETHEUS_SCRAPE_JOBS=["jump-backend", "jump-worker"],
+    )
+    def test_multi_job_all_targets_healthy_preserves_happy_path(self) -> None:
+        self._install_urlopen(
+            [[_canary_alert()], []],
+            prom_sequence=[
+                _prom_up_multi({"jump-backend": "1", "jump-worker": "1"}),
+            ],
+        )
+
+        result = run_audit_alert_canary()
+
+        self.assertEqual(result, "ok")
+        self.assertEqual(self.webhook_calls, [])
+
     # (f) Drill webhook unset — the failure must still leave a trail.
     @override_settings(STAGING_DRILL_WEBHOOK_URL=None)
     def test_drill_webhook_unset_logs_failure_without_crashing(self) -> None:
@@ -609,7 +688,7 @@ class RuleConformanceTests(SimpleTestCase):
         # silently pass while the other is dead — exactly the blind spot
         # this guard exists for. Fail loudly, naming both files, when the
         # rule references a service the canary isn't checking.
-        covered = {tasks._prometheus_scrape_job()}
+        covered = set(tasks._prometheus_scrape_jobs())
         for spec in (tasks._WARNING_CANARY, tasks._PAGE_CANARY):
             with self.subTest(alert=spec.alert_name):
                 rule = self.rules_by_name[spec.alert_name]

@@ -393,46 +393,111 @@ def _prometheus_base_url() -> str | None:
     return getattr(settings, "STAGING_PROMETHEUS_URL", None)
 
 
-# Prometheus scrape job name that exposes ``audit_record_failures_total``.
-# Mirrors the ``service="jump-backend"`` label the rule expression filters
-# on (see ``ops/prometheus/audit_alerts.yml``); kept overridable via
-# settings so a staging Prometheus that uses a different ``job:`` name in
-# its scrape config can point the canary at the right target without a
-# code change.
-_DEFAULT_PROMETHEUS_SCRAPE_JOB = "jump-backend"
+# Prometheus scrape job name(s) that expose ``audit_record_failures_total``.
+# Mirror the ``service``/``job`` label(s) the rule expression filters on
+# (see ``ops/prometheus/audit_alerts.yml``). Today every covered rule
+# filters on a single ``service="jump-backend"`` target, but a rule can
+# grow to span more services (e.g. ``service=~"jump-backend|jump-worker"``)
+# — when it does, the canary must verify EVERY one of them, otherwise a
+# dead target the rule covers would let the canary pass while the audit
+# metric never rises for that service. Kept overridable via settings so a
+# staging Prometheus that uses different ``job:`` names in its scrape
+# config can point the canary at the right targets without a code change.
+_DEFAULT_PROMETHEUS_SCRAPE_JOBS: tuple[str, ...] = ("jump-backend",)
 
 
-def _prometheus_scrape_job() -> str:
-    return (
-        getattr(settings, "STAGING_PROMETHEUS_SCRAPE_JOB", None)
-        or _DEFAULT_PROMETHEUS_SCRAPE_JOB
+def _normalize_scrape_jobs(raw: Any) -> tuple[str, ...]:
+    """Coerce a settings value into an ordered, de-duplicated job tuple.
+
+    Accepts either a comma-separated string (``"jump-backend,jump-worker"``)
+    or any iterable of names. Blank entries are dropped and order is
+    preserved so the failure messages list jobs deterministically.
+    """
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        parts = [p.strip() for p in raw.split(",")]
+    else:
+        try:
+            parts = [str(p).strip() for p in raw]
+        except TypeError:
+            parts = [str(raw).strip()]
+    ordered: list[str] = []
+    for part in parts:
+        if part and part not in ordered:
+            ordered.append(part)
+    return tuple(ordered)
+
+
+def _prometheus_scrape_jobs() -> tuple[str, ...]:
+    """Return the Prometheus scrape job(s) the canary must verify.
+
+    Resolution order:
+
+      1. ``STAGING_PROMETHEUS_SCRAPE_JOBS`` — a list/tuple or a
+         comma-separated string of job names, for rules that span more
+         than one service.
+      2. ``STAGING_PROMETHEUS_SCRAPE_JOB`` — a single job name, kept for
+         backwards compatibility with deployments wired up before the
+         plural form existed.
+      3. ``_DEFAULT_PROMETHEUS_SCRAPE_JOBS`` (``jump-backend``).
+    """
+    jobs = _normalize_scrape_jobs(
+        getattr(settings, "STAGING_PROMETHEUS_SCRAPE_JOBS", None)
     )
+    if jobs:
+        return jobs
+    jobs = _normalize_scrape_jobs(
+        getattr(settings, "STAGING_PROMETHEUS_SCRAPE_JOB", None)
+    )
+    if jobs:
+        return jobs
+    return _DEFAULT_PROMETHEUS_SCRAPE_JOBS
+
+
+def _scrape_job_selector(jobs: tuple[str, ...]) -> str:
+    """Build the ``up{job=...}`` selector for one or many jobs.
+
+    A single job uses an exact matcher (``up{job="jump-backend"}``); two
+    or more use a regex alternation (``up{job=~"jump-backend|jump-worker"}``)
+    so a single Prometheus query covers every target.
+    """
+    if len(jobs) == 1:
+        return f'up{{job="{jobs[0]}"}}'
+    return 'up{job=~"' + "|".join(jobs) + '"}'
+
+
+def _format_job_list(jobs: tuple[str, ...]) -> str:
+    """Render jobs as ``job="a", job="b"`` for human-readable messages."""
+    return ", ".join(f'job="{job}"' for job in jobs)
 
 
 def _check_scrape_target_health() -> tuple[bool, str]:
-    """Confirm Prometheus is actively scraping the metrics endpoint.
+    """Confirm Prometheus is actively scraping every metrics endpoint.
 
     The whole canary mechanism assumes Prometheus is scraping
-    ``/api/v1/metrics`` normally: if the target is down (scrape timing
-    out, target unreachable, service down) the
-    ``rate(audit_record_failures_total[5m])`` window stays flat no
-    matter how aggressively ``force_audit_failure`` runs, and the
-    canary would otherwise time out after 15 minutes reporting a
+    ``/api/v1/metrics`` normally for every service the alert rule
+    covers: if a target is down (scrape timing out, target unreachable,
+    service down) the ``rate(audit_record_failures_total[5m])`` window
+    stays flat no matter how aggressively ``force_audit_failure`` runs,
+    and the canary would otherwise time out after 15 minutes reporting a
     generic "did not appear" failure that points ops at Alertmanager
     when the real cause is upstream of it.
 
-    Returns ``(healthy, detail)``. ``healthy`` is true when
-    Prometheus reports ``up{job="<scrape_job>"} == 1`` for every
-    series it knows about. Any of the following → unhealthy:
+    Every job returned by :func:`_prometheus_scrape_jobs` is checked in
+    a single ``up{job=~"..."}`` query. Returns ``(healthy, detail)``.
+    ``healthy`` is true only when Prometheus reports ``up == 1`` for at
+    least one series of EVERY configured job. Any of the following →
+    unhealthy, with the detail naming the specific offending target(s):
 
-      * ``up == 0`` for any series (Prometheus tried to scrape and
-        failed — wrong port, TLS error, scrape timeout, app down).
-      * No ``up`` series at all (job name typo, scrape config never
-        loaded this target, Prometheus just started and hasn't done
-        a discovery round yet).
+      * ``up == 0`` for any series of a job (Prometheus tried to scrape
+        and failed — wrong port, TLS error, scrape timeout, app down).
+      * No ``up`` series at all for a configured job (job name typo,
+        scrape config never loaded this target, Prometheus just started
+        and hasn't done a discovery round yet).
       * Prometheus itself unreachable / returned a non-success
         response (without Prometheus we cannot prove anything about
-        the scrape target either way, so treat as unhealthy rather
+        the scrape targets either way, so treat as unhealthy rather
         than silently pretending the check passed).
 
     If ``STAGING_PROMETHEUS_URL`` is not configured the check is
@@ -445,10 +510,10 @@ def _check_scrape_target_health() -> tuple[bool, str]:
     base = _prometheus_base_url()
     if not base:
         return True, "skipped: STAGING_PROMETHEUS_URL is not configured"
-    job = _prometheus_scrape_job()
-    query = f'up{{job="{job}"}}'
+    jobs = _prometheus_scrape_jobs()
+    selector = _scrape_job_selector(jobs)
     url = base.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode(
-        {"query": query}
+        {"query": selector}
     )
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
@@ -456,56 +521,78 @@ def _check_scrape_target_health() -> tuple[bool, str]:
             payload = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         return False, (
-            f"Prometheus unreachable while querying up{{job=\"{job}\"}}: "
-            f"{exc!r}"
+            f"Prometheus unreachable while querying {selector}: {exc!r}"
         )
     if not isinstance(payload, dict) or payload.get("status") != "success":
         return False, (
-            f"Prometheus /api/v1/query for up{{job=\"{job}\"}} returned a "
+            f"Prometheus /api/v1/query for {selector} returned a "
             f"non-success response: {payload!r}"
         )
     result = ((payload.get("data") or {}).get("result")) or []
-    if not result:
-        return False, (
-            f"Prometheus has no `up` samples for job=\"{job}\"; the "
-            f"scrape target has never been discovered or the job label "
-            f"is wrong."
-        )
-    down_metrics: list[dict[str, Any]] = []
+    # Bucket the returned series by their ``job`` label so we can tell
+    # "this job is missing entirely" apart from "this job has a down
+    # series" — they point ops at different root causes.
+    down_by_job: dict[str, list[dict[str, Any]]] = {}
+    up_jobs: set[str] = set()
     for series in result:
+        metric = series.get("metric") or {}
+        job = metric.get("job")
         value = series.get("value") or [None, None]
         # Prometheus values arrive as ``[timestamp, "1"]`` / ``[timestamp, "0"]``
         # strings; compare loosely to tolerate either form.
-        if str(value[1]) != "1":
-            down_metrics.append(series.get("metric") or {})
-    if down_metrics:
+        if str(value[1]) == "1":
+            up_jobs.add(job)
+        else:
+            down_by_job.setdefault(job, []).append(metric)
+
+    missing_jobs = [job for job in jobs if job not in up_jobs and job not in down_by_job]
+    # A job is unhealthy if it has any down series OR if it has no `up`
+    # samples at all (down_by_job covers the former, missing the latter).
+    problems: list[str] = []
+    for job in missing_jobs:
+        problems.append(
+            f'job="{job}" (no `up` samples — the scrape target has never '
+            f"been discovered or the job label is wrong)"
+        )
+    for job in jobs:
+        down = down_by_job.get(job)
+        if down:
+            problems.append(
+                f'job="{job}" (up=0 for {down!r} — the scrape target is '
+                f"down, scrape failing or timing out)"
+            )
+    if problems:
         return False, (
-            f"Prometheus reports up{{job=\"{job}\"}}=0 for {down_metrics!r}; "
-            f"the scrape target is down (scrape failing or timing out), so "
-            f"audit_record_failures_total cannot rise no matter how many "
-            f"failures the canary emits."
+            "Prometheus scrape target(s) unhealthy: "
+            + "; ".join(problems)
+            + ". audit_record_failures_total cannot rise for those "
+            "service(s) no matter how many failures the canary emits."
         )
     return True, (
-        f"up{{job=\"{job}\"}}=1 for all {len(result)} scrape target(s)"
+        f"{selector}=1 for all configured scrape target(s) "
+        f"({_format_job_list(jobs)})"
     )
 
 
 def _format_scrape_target_failure(spec: _CanarySpec, detail: str) -> str:
     """Specific failure message for a stalled Prometheus scrape target.
 
-    Names the scrape target explicitly so ops looks at Prometheus, not
-    Alertmanager — the distinction is the whole point of the
-    pre/during-emission check.
+    Names the scrape target(s) explicitly so ops looks at Prometheus,
+    not Alertmanager — the distinction is the whole point of the
+    pre/during-emission check. ``detail`` already pinpoints which of the
+    configured jobs is unhealthy; this wraps it with the canary context.
     """
-    job = _prometheus_scrape_job()
+    jobs = _prometheus_scrape_jobs()
+    selector = _scrape_job_selector(jobs)
     return (
-        f"Prometheus scrape target up{{job=\"{job}\"}} is not healthy: "
+        f"Prometheus scrape target {selector} is not healthy: "
         f"{detail} The {spec.rate_window_seconds // 60}m rate window the "
         f"alert rule depends on cannot rise without fresh scrapes, so the "
         f"canary would otherwise time out after "
         f"{spec.appear_deadline_seconds // 60} minutes with a generic "
         f"'did not appear' message pointing at Alertmanager. Investigate "
-        f"the Prometheus scrape target (job=\"{job}\") before retrying."
+        f"the Prometheus scrape target(s) ({_format_job_list(jobs)}) "
+        f"before retrying."
     )
 
 
