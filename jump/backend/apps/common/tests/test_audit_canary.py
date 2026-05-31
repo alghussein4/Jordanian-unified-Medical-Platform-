@@ -17,6 +17,7 @@ mocked so the suite runs in milliseconds regardless of the real
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 from unittest.mock import MagicMock, patch
 
@@ -30,6 +31,35 @@ from apps.common.tasks import run_audit_alert_canary
 
 ALERTMANAGER_URL = "https://alertmanager.staging.example.test"
 WEBHOOK_URL = "https://chat.staging.example.test/hook/abc"
+
+# Pulls every ``service=`` / ``job=`` label matcher out of a Prometheus
+# rule expression, capturing the operator (``=`` or ``=~``) and the
+# quoted value. Used by the scrape-target coverage conformance test to
+# enumerate which scrape targets a rule filters on, so it can prove the
+# canary's single-job pre-check actually covers all of them.
+_RULE_SERVICE_JOB_MATCHER_RE = re.compile(
+    r'\b(?:service|job)\s*(=~?)\s*"([^"]*)"'
+)
+
+
+def _rule_scrape_targets(expr: str) -> set[str]:
+    """Return every concrete scrape target a rule expression filters on.
+
+    Exact matchers (``service="jump-backend"``) contribute their literal
+    value; regex matchers (``service=~"jump-backend|jump-worker"``)
+    contribute each ``|``-separated alternative. Only plain alternations
+    of literals are understood — which is all this repo's rules use — so
+    a more exotic regex (character classes, anchors) surfaces here as the
+    raw alternatives and still forces a conscious update rather than
+    silently dropping a target.
+    """
+    targets: set[str] = set()
+    for op, raw in _RULE_SERVICE_JOB_MATCHER_RE.findall(expr):
+        if op == "=~":
+            targets.update(part.strip() for part in raw.split("|") if part.strip())
+        else:
+            targets.add(raw.strip())
+    return targets
 
 
 def _canary_alert(
@@ -567,6 +597,46 @@ class RuleConformanceTests(SimpleTestCase):
             f"alerts the canary covers {covered}. Add a canary spec (or "
             f"update this test) for the new rule.",
         )
+
+    def test_canary_scrape_check_covers_every_rule_service_target(self) -> None:
+        # The canary's scrape-target pre-check
+        # (apps.common.tasks._check_scrape_target_health) queries only
+        # ``up{job="<_prometheus_scrape_job()>"}`` — a single job that
+        # mirrors the ``service="jump-backend"`` label in today's rules.
+        # If a covered rule is later refactored to span more services
+        # (e.g. ``service=~"jump-backend|jump-worker"``), the canary
+        # would verify only one of those scrape targets and could
+        # silently pass while the other is dead — exactly the blind spot
+        # this guard exists for. Fail loudly, naming both files, when the
+        # rule references a service the canary isn't checking.
+        covered = {tasks._prometheus_scrape_job()}
+        for spec in (tasks._WARNING_CANARY, tasks._PAGE_CANARY):
+            with self.subTest(alert=spec.alert_name):
+                rule = self.rules_by_name[spec.alert_name]
+                referenced = _rule_scrape_targets(rule["expr"])
+                self.assertTrue(
+                    referenced,
+                    f"Rule {spec.alert_name} in {tasks.RULE_FILE_PATH} has "
+                    f"no parseable service=/job= label matcher, but the "
+                    f"canary's scrape-target pre-check in apps.common.tasks "
+                    f"assumes one (it queries up{{job=...}}). Either the "
+                    f"rule lost its service filter or the matcher syntax "
+                    f"changed; update the canary accordingly.",
+                )
+                missing = referenced - covered
+                self.assertEqual(
+                    missing, set(),
+                    f"Rule {spec.alert_name} in {tasks.RULE_FILE_PATH} "
+                    f"filters on scrape target(s) {sorted(referenced)}, but "
+                    f"the canary's scrape-target pre-check in "
+                    f"apps.common.tasks (_check_scrape_target_health via "
+                    f"_prometheus_scrape_job) only covers {sorted(covered)}. "
+                    f"It would verify {sorted(covered & referenced)} and "
+                    f"silently ignore {sorted(missing)} — a dead scrape "
+                    f"target there would let the canary pass while the "
+                    f"audit metric never rises. Extend the canary to check "
+                    f"every job the rule covers.",
+                )
 
     def test_threshold_matches_rule_file(self) -> None:
         # Threshold drift is the silent regression this guard exists
