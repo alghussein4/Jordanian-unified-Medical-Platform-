@@ -22,6 +22,27 @@ function relTime(iso) {
   return d.toLocaleString();
 }
 
+const URGENT_TRIGGERS = new Set([
+  "cold_ischemia_warning_20pct",
+  "harvest_rejected",
+  "living_donor_moh_rejected",
+]);
+const WARNING_TRIGGERS = new Set([
+  "cold_ischemia_warning_50pct",
+  "neurologist_assessment_requested",
+]);
+
+function severityColor(trigger) {
+  if (URGENT_TRIGGERS.has(trigger)) return "var(--color-danger)";
+  if (WARNING_TRIGGERS.has(trigger)) return "var(--color-warning)";
+  return "var(--color-primary)";
+}
+
+function cleanTitle(subject, fallback) {
+  const s = (subject || "").replace(/^\s*JUMP\s*[—–-]\s*/i, "").trim();
+  return s || fallback || "Notification";
+}
+
 export function NotificationsBell() {
   const { t } = useT();
   const [open, setOpen] = useState(false);
@@ -111,18 +132,38 @@ export function NotificationsBell() {
             <ul>
               {items.map((n) => {
                 const isRead = n.is_read || n.status === "read";
+                const accent = severityColor(n.trigger_event);
+                const title = cleanTitle(n.subject, n.trigger_event_label);
+                const category = n.trigger_event_label;
                 return (
                   <li
                     key={n.id}
                     className={`px-4 py-3 border-b border-border last:border-0 ${isRead ? "" : "bg-elevated"}`}
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium">{n.subject || n.trigger_event_label || n.trigger_event}</p>
-                        {(n.body_text || n.body) && (
-                          <p className="text-xs text-muted mt-0.5 line-clamp-2">{n.body_text || n.body}</p>
+                    <div className="flex items-start gap-3">
+                      <span
+                        className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: isRead ? "var(--color-text-muted)" : accent }}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium leading-snug">{title}</p>
+                        {category && category !== title && (
+                          <span
+                            className="mt-1 inline-block rounded-md px-2 py-0.5 text-[0.65rem] font-medium"
+                            style={{
+                              color: accent,
+                              backgroundColor: `color-mix(in oklch, ${accent} 14%, transparent)`,
+                            }}
+                          >
+                            {category}
+                          </span>
                         )}
-                        <p className="text-[0.7rem] text-muted mt-1">{relTime(n.sent_at || n.created_at)}</p>
+                        <div className="mt-1 flex items-center gap-2">
+                          <p className="text-[0.7rem] text-muted">{relTime(n.sent_at || n.created_at)}</p>
+                          {n.case_id != null && (
+                            <span className="text-[0.7rem] text-muted">· Case #{n.case_id}</span>
+                          )}
+                        </div>
                       </div>
                       {!isRead && (
                         <button
