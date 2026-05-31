@@ -7,7 +7,9 @@ from django.views import View
 from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, CollectorRegistry, generate_latest, multiprocess
 from rest_framework import generics
 from rest_framework.exceptions import PermissionDenied
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from .models import AuditEntry
 from .scoping import apply_moh_hospital_scope
@@ -121,3 +123,26 @@ class AuditHistoryView(generics.ListAPIView):
             qs = apply_moh_hospital_scope(qs, self.request, "actor_user__hospital")
 
         return qs[:300]
+
+
+class ClientConfigView(APIView):
+    """
+    GET /api/v1/config/
+
+    Read-only client configuration. Exposes server-owned constants the
+    frontend must agree with, so the UI never hardcodes a value that has to
+    be kept manually in sync with the API. Currently serves the clinical-note
+    body length limit straight from the serializer (the single source of
+    truth). The values are non-sensitive, so this endpoint is public.
+    """
+
+    permission_classes = [AllowAny]
+
+    def get(self, request, *args, **kwargs):
+        # Imported lazily to avoid a module-load import cycle between the
+        # common and patients apps.
+        from apps.patients.serializers import CLINICAL_NOTE_BODY_MAX_LENGTH
+
+        return Response({
+            "clinical_note_body_max_length": CLINICAL_NOTE_BODY_MAX_LENGTH,
+        })

@@ -38,6 +38,13 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+// Read-only client config served by the backend (single source of truth for
+// values the UI must agree with, e.g. the clinical-note length limit).
+export async function fetchClientConfig() {
+  const { data } = await api.get("/config/");
+  return data;
+}
+
 let refreshing = null;
 api.interceptors.response.use(
   (r) => r,

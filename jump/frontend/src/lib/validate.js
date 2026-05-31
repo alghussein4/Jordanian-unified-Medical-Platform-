@@ -1,9 +1,12 @@
 // Field validators shared across forms (Round 3).
 // All return a string error message or null.
 
-// Mirrors CLINICAL_NOTE_BODY_MAX_LENGTH in jump/backend/apps/patients/serializers.py.
-// Keep these two in sync — the API rejects longer note bodies with a 400.
-export const CLINICAL_NOTE_BODY_MAX_LENGTH = 20_000;
+// Loading-only fallback for the clinical-note body limit. The backend is the
+// single source of truth: the real value is served from GET /api/v1/config/
+// (see fetchClientConfig in lib/api.js) and the editor reads it at runtime.
+// This constant is only shown for the brief moment before that fetch resolves,
+// so it does NOT need to stay in lockstep with the serializer.
+export const CLINICAL_NOTE_BODY_MAX_LENGTH_FALLBACK = 20_000;
 
 const RX_NID       = /^\d{10}$/;
 const RX_EN_NAME   = /^[A-Za-z\s\-']+$/;

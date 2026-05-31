@@ -504,45 +504,24 @@ class PatientCannotSeeCriticalAlertNotesTest(TestCase):
         self.assertIn("general", kinds)
 
 
-# ─── clinical note length limit drift guard ────────────────────────────────────
+# ─── clinical note length limit: served from one source ────────────────────────
 
-class ClinicalNoteLimitSyncTest(TestCase):
-    """The frontend mirrors CLINICAL_NOTE_BODY_MAX_LENGTH from the serializer.
-
-    This test fails the build whenever the two constants drift apart, so the
-    editor's character counter can never silently disagree with the API limit.
+class ClinicalNoteLimitConfigTest(TestCase):
+    """The clinical-note length limit has a single source of truth: the
+    serializer constant. The frontend no longer hardcodes a mirrored copy —
+    it reads the value from the client-config API at runtime — so this test
+    guards the wiring instead of guarding two constants against drift.
     """
 
-    def test_frontend_constant_matches_backend(self):
-        import re
-        from pathlib import Path
-
+    def test_config_endpoint_serves_serializer_limit(self):
         from apps.patients.serializers import CLINICAL_NOTE_BODY_MAX_LENGTH
 
-        # tests.py → patients → apps → backend → jump (repo root)
-        repo_root = Path(__file__).resolve().parents[3]
-        validate_js = repo_root / "frontend" / "src" / "lib" / "validate.js"
-        self.assertTrue(
-            validate_js.exists(),
-            f"Could not find frontend validator at {validate_js}",
-        )
-
-        source = validate_js.read_text(encoding="utf-8")
-        match = re.search(
-            r"CLINICAL_NOTE_BODY_MAX_LENGTH\s*=\s*([0-9_]+)",
-            source,
-        )
-        self.assertIsNotNone(
-            match,
-            "CLINICAL_NOTE_BODY_MAX_LENGTH not found in frontend validate.js",
-        )
-
-        frontend_value = int(match.group(1).replace("_", ""))
+        resp = self.client.get("/api/v1/config/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(
-            frontend_value,
+            resp.data["clinical_note_body_max_length"],
             CLINICAL_NOTE_BODY_MAX_LENGTH,
-            "Clinical-note length limit is out of sync: "
-            f"frontend validate.js = {frontend_value}, "
-            f"backend serializer = {CLINICAL_NOTE_BODY_MAX_LENGTH}. "
-            "Update both to the same value.",
+            "The /api/v1/config/ endpoint must serve the serializer's "
+            "CLINICAL_NOTE_BODY_MAX_LENGTH so the editor's counter always "
+            "matches the API limit.",
         )

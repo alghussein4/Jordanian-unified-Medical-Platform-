@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useParams } from "react-router-dom";
-import { api } from "../../lib/api";
+import { api, fetchClientConfig } from "../../lib/api";
 import { Card, BloodPill, Badge, PageHeader, Button, LoadingBlock } from "../../components/UI";
 import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
 import { useAuth } from "../../lib/auth";
 import { fmtDate, fmtDateTime } from "../../lib/format";
-import { CLINICAL_NOTE_BODY_MAX_LENGTH } from "../../lib/validate";
+import { CLINICAL_NOTE_BODY_MAX_LENGTH_FALLBACK } from "../../lib/validate";
 import UrgencyBadge from "../../components/UrgencyBadge";
 
 const TABS = [
@@ -666,6 +666,9 @@ function ClinicalNotesPanel({ patientId, user }) {
   const [error, setError]   = useState("");
   const [form, setForm]     = useState({ kind: "general", body: "", is_critical: false });
   const [showForm, setShowForm] = useState(false);
+  // The body length limit is owned by the backend; we fetch it at runtime and
+  // fall back to a sensible default only until that fetch resolves.
+  const [maxLength, setMaxLength] = useState(CLINICAL_NOTE_BODY_MAX_LENGTH_FALLBACK);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -677,8 +680,19 @@ function ClinicalNotesPanel({ patientId, user }) {
 
   useEffect(() => { load(); }, [load]);
 
+  useEffect(() => {
+    let active = true;
+    fetchClientConfig()
+      .then((cfg) => {
+        const v = cfg?.clinical_note_body_max_length;
+        if (active && typeof v === "number" && v > 0) setMaxLength(v);
+      })
+      .catch(() => { /* keep the fallback */ });
+    return () => { active = false; };
+  }, []);
+
   const bodyLength = form.body.length;
-  const overLimit = bodyLength > CLINICAL_NOTE_BODY_MAX_LENGTH;
+  const overLimit = bodyLength > maxLength;
 
   async function submit(e) {
     e.preventDefault();
@@ -752,13 +766,13 @@ function ClinicalNotesPanel({ patientId, user }) {
           <div className="flex items-center justify-between text-xs">
             {overLimit ? (
               <span className="text-[var(--color-danger)]">
-                Note is too long — remove {(bodyLength - CLINICAL_NOTE_BODY_MAX_LENGTH).toLocaleString("en-US")} character(s).
+                Note is too long — remove {(bodyLength - maxLength).toLocaleString("en-US")} character(s).
               </span>
             ) : (
               <span />
             )}
             <span className={overLimit ? "text-[var(--color-danger)] font-medium" : "text-muted"}>
-              {bodyLength.toLocaleString("en-US")} / {CLINICAL_NOTE_BODY_MAX_LENGTH.toLocaleString("en-US")}
+              {bodyLength.toLocaleString("en-US")} / {maxLength.toLocaleString("en-US")}
             </span>
           </div>
           {error && <p className="text-sm text-[var(--color-danger)]">{error}</p>}
