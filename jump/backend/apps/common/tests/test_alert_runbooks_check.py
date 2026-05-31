@@ -277,3 +277,61 @@ class AlertRunbooksCheckTests(SimpleTestCase):
         self.assertIn("a-code-section-with-punctuation-1", slugs)
         self.assertIn("routing-check-heartbeat-watchdog-absent", slugs)
         self.assertNotIn("not-a-heading-inside-a-fence", slugs)
+
+    def _write_runbook_and_alert(self, directory: Path, anchor: str,
+                                 headings: str) -> None:
+        """Write a runbook markdown file under the in-repo runbooks
+        path and an alert rule whose runbook URL targets that file with
+        ``anchor``. The directory is laid out so the check resolves the
+        in-repo relative path correctly.
+        """
+        runbooks_dir = directory / "jump" / "backend" / "ops" / "runbooks"
+        runbooks_dir.mkdir(parents=True, exist_ok=True)
+        (runbooks_dir / "rb.md").write_text(headings, encoding="utf-8")
+        prom_dir = directory / "jump" / "backend" / "ops" / "prometheus"
+        prom_dir.mkdir(parents=True, exist_ok=True)
+        url = (
+            "https://github.com/acme/jump/blob/main/"
+            "jump/backend/ops/runbooks/rb.md" + anchor
+        )
+        _write_rule_file(prom_dir, "a_alerts.yml", url, alertname="AlertA")
+        # Point the module's REPO_ROOT at our temp tree so the bare
+        # in-repo path resolves to the file we just wrote.
+        self.module.REPO_ROOT = directory
+
+    def test_valid_anchor_passes(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            self._write_runbook_and_alert(
+                d,
+                anchor="#how-to-confirm-its-real",
+                headings=(
+                    "# Runbook\n\n"
+                    "## How to confirm it's real\n\nbody\n"
+                ),
+            )
+            prom_dir = d / "jump" / "backend" / "ops" / "prometheus"
+            errors = self.module.check(prom_dir)
+            self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_missing_anchor_is_flagged(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            self._write_runbook_and_alert(
+                d,
+                anchor="#no-such-section",
+                headings=(
+                    "# Runbook\n\n"
+                    "## How to confirm it's real\n\nbody\n"
+                ),
+            )
+            prom_dir = d / "jump" / "backend" / "ops" / "prometheus"
+            errors = [e for e in self.module.check(prom_dir)
+                      if "AlertA" in e]
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("a_alerts.yml", errors[0])
+            self.assertIn("AlertA", errors[0])
+            self.assertIn("no-such-section", errors[0])
+            self.assertIn("rb.md", errors[0])

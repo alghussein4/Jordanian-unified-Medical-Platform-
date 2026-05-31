@@ -19,7 +19,7 @@ for each alert rule, asserts that:
   rejected — on-call follows the link from a page, so require https
   so the link resolves outside the office network),
 * it does not contain a placeholder marker (``REPLACE_ME`` / ``TODO`` /
-  ``FIXME`` / ``XXX``), and
+  ``FIXME`` / ``XXX``),
 * if it points at a path inside this repo
   (``jump/backend/ops/runbooks/...``, either as a bare path or as a
   GitHub blob URL into this repo), the target file actually exists, and
