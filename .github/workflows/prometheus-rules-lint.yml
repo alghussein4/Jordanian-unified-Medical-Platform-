@@ -9,6 +9,16 @@ on:
       # but never fires, so changes to the registry must re-run this lint
       # even when no rule file is touched in the same PR.
       - "jump/backend/apps/common/metrics.py"
+      # The alert-lint *unit tests* below pin the checker logic itself
+      # (slugify, anchor resolution, runbook-shape contract). A change to
+      # the checkers, their tests, the canary/probe code they exercise, or
+      # the in-repo runbook docs the anchor checker resolves against must
+      # re-run those tests — otherwise a weakening of the checker could
+      # land green because the proof it still flags bad links never ran.
+      - "jump/backend/apps/common/tasks.py"
+      - "jump/backend/apps/common/alertmanager_routing.py"
+      - "jump/backend/apps/common/tests/**"
+      - "jump/backend/ops/runbooks/**"
       - ".github/workflows/prometheus-rules-lint.yml"
   push:
     branches:
@@ -17,6 +27,10 @@ on:
       - "jump/backend/ops/prometheus/**"
       - "jump/backend/ops/check_exported_metrics.py"
       - "jump/backend/apps/common/metrics.py"
+      - "jump/backend/apps/common/tasks.py"
+      - "jump/backend/apps/common/alertmanager_routing.py"
+      - "jump/backend/apps/common/tests/**"
+      - "jump/backend/ops/runbooks/**"
       - ".github/workflows/prometheus-rules-lint.yml"
 
 jobs:
@@ -137,3 +151,66 @@ jobs:
         # and recording rule under jump/backend/ops/prometheus/, failing
         # the PR if a rule references a metric the backend no longer emits.
         run: python jump/backend/ops/check_exported_metrics.py --rules
+
+  alert-lint-unit-tests:
+    name: Alert-lint checker unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install minimal backend deps for the checker tests
+        run: |
+          set -euo pipefail
+          # The ``promtool check rules`` + script steps above prove the
+          # *current* rule files pass the runbook/label checkers, but they
+          # never run the unit tests that pin the checker *logic* itself
+          # (slugify, anchor resolution, the runbook-shape contract). If a
+          # future change weakened that logic so it stopped flagging dead
+          # links, the script could still exit 0 on today's rules and the
+          # regression would land green. This job runs those tests so the
+          # checkers are guarded, not just their current pass result.
+          #
+          # The tests are Django ``SimpleTestCase``s (no database), so we
+          # install only the subset of jump/backend/requirements.txt needed
+          # for ``django.setup()`` to import every app and for the checker /
+          # canary / probe modules under test — deliberately NOT the heavy
+          # ML/OCR stack (torch, transformers, sentence-transformers,
+          # pytesseract, …), which is only imported lazily inside service
+          # functions none of these tests touch. Pins track requirements.txt.
+          pip install \
+            "Django==5.1.15" \
+            "djangorestframework==3.15.2" \
+            "djangorestframework-simplejwt==5.5.1" \
+            "django-cors-headers==4.6.0" \
+            "whitenoise==6.7.0" \
+            "celery==5.4.0" \
+            "pgvector==0.3.6" \
+            "prometheus-client==0.20.0" \
+            "PyYAML==6.0.3"
+
+      - name: Run the alert-lint checker + alert-contract unit tests
+        # DJANGO_DEBUG=true supplies the dev-only SECRET_KEY / JWT key so
+        # settings import without production secrets. These are all
+        # SimpleTestCases, so no Postgres is needed. Listing the modules
+        # explicitly (rather than ``manage.py test apps.common``) keeps the
+        # job database-free: sibling test modules in the same package use
+        # the DB-backed ``TestCase`` and would require a live Postgres.
+        working-directory: jump/backend
+        env:
+          DJANGO_DEBUG: "true"
+        run: |
+          set -euo pipefail
+          python manage.py test \
+            apps.common.tests.test_alert_runbooks_check \
+            apps.common.tests.test_audit_alert_rule_labels \
+            apps.common.tests.test_routing_check_watchdog_alert \
+            apps.common.tests.test_canary_routing_check_heartbeat \
+            apps.common.tests.test_staging_alertmanager_probe_alert \
+            apps.common.tests.test_staging_alertmanager_probe \
+            -v2
