@@ -122,7 +122,7 @@ class Command(BaseCommand):
         pats = Patient.objects.filter(national_id__startswith=NID_PREFIX)
         n = pats.count()
         pats.delete()
-        staff = User.objects.filter(email__endswith=".jumpdemo.jo")
+        staff = User.objects.filter(email__endswith="@jump.jo").exclude(role="PATIENT")
         s = staff.count()
         staff.delete()
         self.stdout.write(self.style.WARNING(
@@ -136,7 +136,7 @@ class Command(BaseCommand):
             for si, (role, prefix) in enumerate(STAFF_PLAN):
                 first = random.choice(MALE_FIRST + FEMALE_FIRST)
                 last = random.choice(SURNAMES)
-                email = f"{prefix}.{_slug(hospital, hi)}.{si}@x.jumpdemo.jo"
+                email = f"{prefix}.{_slug(hospital, hi)}.{si}@jump.jo"
                 if User.objects.filter(email=email).exists():
                     continue
                 u = User(
@@ -152,7 +152,7 @@ class Command(BaseCommand):
 
     def _seed_moh(self):
         for i, name in enumerate(["Dr. Faisal Al-Majali", "Dr. Reem Obeidat"]):
-            email = f"moh.{i}@x.jumpdemo.jo"
+            email = f"moh.{i}@jump.jo"
             if User.objects.filter(email=email).exists():
                 continue
             u = User(email=email, full_name=name, role="MOH")
