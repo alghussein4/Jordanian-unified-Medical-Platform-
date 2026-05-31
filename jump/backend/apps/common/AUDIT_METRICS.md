@@ -151,7 +151,16 @@ that implement the guidance above live in `jump/backend/ops/`:
   `rate()` query stays correct across deploys and host reboots.
 - `ops/prometheus/audit_alerts.yml` — `AuditRecordFailuresWarning`
   and `AuditRecordFailuresPage` rules, broken down by `action` and
-  `entity_type`.
+  `entity_type`, plus the `jump-metrics-scrape` group's
+  `MetricsScrapeAbsent` / `MetricsScrapeFailing` deadman rules. The
+  audit rules can only fire while `/api/v1/metrics` is being scraped
+  successfully, so a misconfigured scraper (wrong
+  `METRICS_SCRAPE_TOKEN`, wrong network) would silently blind them.
+  The deadman rules watch the scrape itself (Prometheus's `up`
+  series) and distinguish "no scrapes at all" (`MetricsScrapeAbsent`)
+  from "scrapes attempted but rejected — e.g. 404 for a bad token"
+  (`MetricsScrapeFailing`). Runbook covers rotating the token and
+  re-pointing the scraper.
 - `ops/grafana/audit_trail_dashboard.json` — Grafana dashboard with
   the `rate(audit_record_failures_total[5m])` panel on-call uses to
   confirm "normal = flat zero" at a glance. Default time range is

@@ -113,3 +113,86 @@ groups:
             action={{ $labels.action }}, entity_type={{ $labels.entity_type }}.
             Hospital-grade audit requires loud failure here. Page on-call.
           runbook: https://github.com/BasilH0/jump-jordanian-unified-medical-platform/blob/main/jump/backend/ops/runbooks/audit-trail-failures.md
+
+  # Deadman signals for the scraper that pulls /api/v1/metrics. Now
+  # that the endpoint is auth-gated (see AUDIT_METRICS.md), a
+  # misconfigured scraper — wrong METRICS_SCRAPE_TOKEN, or pointed at
+  # the wrong network — stops pulling counters silently. The audit
+  # rules above all evaluate against audit_record_failures_total, so a
+  # dead scraper makes them quietly un-fireable: rates flat-line at
+  # "no data" and on-call sees green while the audit trail could be
+  # dropping rows. These two rules watch the scrape itself, on the
+  # synthetic `up` series Prometheus emits for every configured
+  # target, so the blindness is loud instead of silent. They split the
+  # two failure shapes deliberately:
+  #
+  #   * MetricsScrapeAbsent  — `up` does not exist for the job at all.
+  #     Prometheus is not even attempting the scrape: the scrape job
+  #     was removed from config, the target list is empty, or the job
+  #     was never loaded. "No scrapes at all."
+  #   * MetricsScrapeFailing — `up` exists but has been 0 for the
+  #     whole window. Prometheus IS attempting the scrape but every
+  #     attempt fails. Post-auth-gate the dominant cause is the
+  #     endpoint returning 404 (wrong/missing METRICS_SCRAPE_TOKEN, or
+  #     a non-loopback scraper with no token — MetricsView returns 404
+  #     not 401 by design), with connection refused / DNS / timeout
+  #     from a wrong-network scraper as the other shape.
+  #
+  # Both mean "no successful scrape of /api/v1/metrics in 15 minutes".
+  # 15m is 30x the 30s scrape_interval, so a handful of transient
+  # scrape blips will not fire; a real outage will. severity=warning
+  # routes the same way as the audit alerts (a blind scraper is an
+  # ops-visible degradation, not itself a hospital-grade page), and
+  # component=audit-trail keeps the routing consistent. See
+  # runbooks/audit-trail-failures.md for how to rotate the token and
+  # re-point the scraper.
+  - name: jump-metrics-scrape
+    interval: 30s
+    rules:
+      - alert: MetricsScrapeAbsent
+        expr: absent(up{job="jump-backend-audit-metrics"})
+        for: 15m
+        labels:
+          severity: warning
+          service: jump-backend
+          component: audit-trail
+        annotations:
+          summary: "No scrapes of /api/v1/metrics at all (scraper not checking in)"
+          description: |
+            Prometheus has emitted no `up` series for the
+            jump-backend-audit-metrics scrape job for 15 minutes — it is
+            not even attempting to scrape /api/v1/metrics. The scrape
+            job was likely removed from config, its target list is
+            empty, or the rule/scrape config failed to load. While this
+            is true the audit-failure alerts (AuditRecordFailuresWarning
+            / AuditRecordFailuresPage) cannot fire: their counter is no
+            longer being collected, so a real audit-trail outage would
+            go completely unseen. This is distinct from
+            MetricsScrapeFailing, where scrapes are attempted but
+            rejected (e.g. 404 from a bad METRICS_SCRAPE_TOKEN).
+          runbook: https://github.com/BasilH0/jump-jordanian-unified-medical-platform/blob/main/jump/backend/ops/runbooks/audit-trail-failures.md#metricsscrapeabsent
+
+      - alert: MetricsScrapeFailing
+        expr: max_over_time(up{job="jump-backend-audit-metrics"}[15m]) == 0
+        for: 0m
+        labels:
+          severity: warning
+          service: jump-backend
+          component: audit-trail
+        annotations:
+          summary: "Scrapes of /api/v1/metrics are failing (likely auth: 404/401)"
+          description: |
+            Prometheus has been attempting to scrape /api/v1/metrics but
+            every scrape in the last 15 minutes failed (`up == 0`), so
+            there has been no successful scrape and the audit-failure
+            alerts cannot fire. Now that the endpoint is auth-gated, the
+            most likely cause is the scraper sending a wrong or missing
+            METRICS_SCRAPE_TOKEN (MetricsView returns 404, not 401, so a
+            public scanner cannot confirm the endpoint exists), or a
+            non-loopback scraper with no token at all. A wrong-network
+            scraper (connection refused / DNS / timeout) lands here too.
+            Unlike MetricsScrapeAbsent, the scrape job IS configured and
+            running — the request is reaching Prometheus's scrape loop
+            but bouncing off the endpoint. See the runbook for how to
+            rotate METRICS_SCRAPE_TOKEN and re-point the scraper.
+          runbook: https://github.com/BasilH0/jump-jordanian-unified-medical-platform/blob/main/jump/backend/ops/runbooks/audit-trail-failures.md#metricsscrapefailing

@@ -27,7 +27,9 @@ counter they observe.
   bounded.
 - `prometheus/audit_alerts.yml` — `AuditRecordFailuresWarning` and
   `AuditRecordFailuresPage` alert rules, broken down by `action` and
-  `entity_type`. Thresholds match the guidance in
+  `entity_type`, plus the `jump-metrics-scrape` group's
+  `MetricsScrapeAbsent` / `MetricsScrapeFailing` deadman rules (see
+  "Metrics-scraper check-in" below). Thresholds match the guidance in
   `apps/common/AUDIT_METRICS.md`. Update the `runbook` annotation URL
   to point at your runbook before loading. Every PR that touches a
   rule file in this directory is linted in CI by
@@ -644,8 +646,50 @@ either pause its Beat entry alongside the canary entries (and log it
 in `drill_log.md` under a `probe paused for maintenance` entry) or
 raise the threshold for the duration of the window.
 
+## Metrics-scraper check-in
+
+The canary, routing checks, watchdog, and Alertmanager probe above all
+assume the audit counters are actually reaching Prometheus. But the
+audit alert rules (`AuditRecordFailuresWarning` /
+`AuditRecordFailuresPage`) evaluate against
+`audit_record_failures_total`, which only exists in Prometheus while
+`/api/v1/metrics` is being scraped successfully. Now that the endpoint
+is auth-gated (see `AUDIT_METRICS.md`), a misconfigured scraper — wrong
+`METRICS_SCRAPE_TOKEN`, or pointed at the wrong network — stops pulling
+counters **silently**: the audit alerts go to "no data" (which renders
+as not-firing) and on-call sees green while the audit trail could be
+dropping rows unseen.
+
+The `jump-metrics-scrape` group in `prometheus/audit_alerts.yml` is a
+deadman on the scrape itself. Both rules fire on Prometheus's synthetic
+`up{job="jump-backend-audit-metrics"}` series and both mean "no
+successful scrape of `/api/v1/metrics` in 15 minutes" (15m = 30× the
+30s `scrape_interval`, so transient blips do not fire). They split the
+two failure shapes the auth gate introduced:
+
+- `MetricsScrapeAbsent` — `absent(up{...})`. Prometheus emits no `up`
+  series for the job at all: it is not even attempting the scrape (job
+  removed from config, empty target list, scrape config failed to
+  load). **No scrapes at all.**
+- `MetricsScrapeFailing` — `max_over_time(up{...}[15m]) == 0`. The job
+  is configured and Prometheus is attempting the scrape, but every
+  attempt fails. Post-auth-gate the dominant cause is the endpoint
+  returning **404** for a wrong/missing `METRICS_SCRAPE_TOKEN` (or a
+  non-loopback scraper with no token — `MetricsView` returns 404 not
+  401 by design), with a wrong-network scraper's connection / DNS /
+  timeout error as the other shape. **Scrapes happening but rejected.**
+
+Both are `severity: warning` (a blind scraper is an ops-visible
+degradation, not itself a hospital-grade page) and route the same way
+as the audit alerts (`component: audit-trail`). On-call response —
+including how to **rotate `METRICS_SCRAPE_TOKEN`** without a scrape gap
+and how to **re-point the scraper** — lives in
+[`runbooks/audit-trail-failures.md`](./runbooks/audit-trail-failures.md#metrics-scraper-not-checking-in),
+which the alerts' `runbook` annotations point at.
+
 ## Auth note
 
-`/api/v1/metrics` is unauthenticated by design (see
-`AUDIT_METRICS.md`). Make sure the scrape target is reachable only
-from inside the deployment network, or front it with a network ACL.
+`/api/v1/metrics` requires a bearer `METRICS_SCRAPE_TOKEN` for any
+non-loopback client (see `AUDIT_METRICS.md` for the full access model).
+Make sure the scrape target is reachable only from inside the
+deployment network, or front it with a network ACL.

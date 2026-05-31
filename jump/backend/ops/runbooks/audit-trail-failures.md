@@ -209,3 +209,127 @@ same window will only be caught by the next nightly canary run —
 worth flagging in `drill_log.md` under a
 `routing-check watchdog outage` entry so the next drill explicitly
 re-verifies routing.
+
+## Metrics scraper not checking in
+
+This section covers the `MetricsScrapeAbsent` and `MetricsScrapeFailing`
+alerts defined in `jump/backend/ops/prometheus/audit_alerts.yml`
+(group `jump-metrics-scrape`). Background on the scrape endpoint and
+its access model lives in `jump/backend/apps/common/AUDIT_METRICS.md`.
+
+### Why these alerts exist
+
+Every audit-failure alert above evaluates against
+`audit_record_failures_total`, which only exists in Prometheus if the
+`/api/v1/metrics` endpoint is being scraped successfully. Now that the
+endpoint is auth-gated, a misconfigured scraper (wrong
+`METRICS_SCRAPE_TOKEN`, or pointed at the wrong network) stops pulling
+counters **silently**: the audit alerts go to "no data", which renders
+as not-firing, and on-call sees green while the audit trail could be
+dropping rows unseen. These two rules are a deadman on the scrape
+itself so that *the scraper breaking* is loud, not silent.
+
+Both fire on Prometheus's synthetic `up{job="jump-backend-audit-metrics"}`
+series and both mean **"no successful scrape of `/api/v1/metrics` in
+15 minutes"** (15m = 30× the 30s `scrape_interval`, so transient
+blips do not fire). They split the two failure shapes:
+
+### MetricsScrapeAbsent
+
+`absent(up{job="jump-backend-audit-metrics"})` for 15m — Prometheus is
+emitting **no `up` series at all** for the scrape job. It is not even
+attempting the scrape. Likely causes:
+
+- the `jump-backend-audit-metrics` scrape job was removed from the
+  Prometheus config, or its `static_configs` target list is empty;
+- the scrape config file (`prometheus/scrape.yml`) failed to load on
+  the last reload (check `promtool check config` and the Prometheus
+  `/-/reload` logs);
+- the whole Prometheus is not loading this job (typo in `job_name`,
+  file not included under `scrape_config_files`).
+
+**Confirm:** in the Prometheus UI, **Status → Targets** — the
+`jump-backend-audit-metrics` job should be absent from the list
+entirely (as opposed to present-but-red, which is `MetricsScrapeFailing`).
+
+**Fix:** restore the scrape job in `prometheus/scrape.yml`, reload
+Prometheus (`SIGHUP` or `POST /-/reload`), and confirm the target
+re-appears under **Status → Targets** as `UP`.
+
+### MetricsScrapeFailing
+
+`max_over_time(up{job="jump-backend-audit-metrics"}[15m]) == 0` — the
+scrape job **is** configured and Prometheus is attempting it, but every
+attempt in the last 15 minutes failed (`up == 0`). The scrape job
+shows up under **Status → Targets** as `DOWN` with an error. Now that
+the endpoint is auth-gated, the dominant causes are:
+
+1. **Wrong or missing `METRICS_SCRAPE_TOKEN`.** `MetricsView` returns
+   **404** (not 401, by design — a public scanner must not be able to
+   confirm the endpoint exists) when a non-loopback request has no
+   valid bearer token. Prometheus reports the target `DOWN` with
+   `server returned HTTP status 404 Not Found`.
+2. **Non-loopback scraper with no token at all.** Same 404. If the
+   scraper used to work via loopback and was moved to a different host,
+   it is no longer treated as "inside the deployment network" and now
+   needs the token.
+3. **Wrong network / unreachable target.** Connection refused, DNS
+   failure, or timeout — the target shows `DOWN` with a transport
+   error rather than an HTTP status.
+
+**Confirm:** in **Status → Targets**, read the `Error` column for the
+`jump-backend-audit-metrics` target. A `404 Not Found` points at the
+token/auth path; a connection/DNS/timeout error points at the network
+path. You can reproduce from the Prometheus host:
+
+```bash
+# Expect 200 with a valid token, 404 with a bad/missing one.
+curl -s -o /dev/null -w '%{http_code}\n' \
+  -H "Authorization: Bearer $(cat /etc/prometheus/jump_metrics_token)" \
+  https://jump-backend.internal:443/api/v1/metrics
+```
+
+#### Rotating `METRICS_SCRAPE_TOKEN`
+
+The token is the shared secret between the backend (the
+`METRICS_SCRAPE_TOKEN` env var read in Django settings) and the
+scraper (the `credentials_file` referenced in
+`prometheus/scrape.yml`). Both sides must agree. Rotate without a
+scrape gap by adding the new value before removing the old:
+
+1. **Generate** a new long random token, e.g.
+   `openssl rand -hex 32`.
+2. **Set it on the backend.** Update the `METRICS_SCRAPE_TOKEN` env
+   var (via the deployment's secret store, never committed to the
+   repo) and **roll the gunicorn workers** so every worker reads the
+   new value. `compare_digest` only matches one token at a time, so
+   during the roll there is a brief window where old and new workers
+   accept different tokens — keep the roll short.
+3. **Update the scraper.** Write the new token to the file Prometheus
+   reads (default `/etc/prometheus/jump_metrics_token`, mode `0600`,
+   owned by the Prometheus user) and reload Prometheus (`SIGHUP` or
+   `POST /-/reload`). Prometheus re-reads `credentials_file` per
+   scrape, so no restart is needed.
+4. **Verify** the target returns to `UP` under **Status → Targets**
+   and `up{job="jump-backend-audit-metrics"} == 1` again. The alert
+   resolves on its own within ~15m of the first successful scrape.
+
+#### Re-pointing the scraper
+
+If the backend moved hosts or the scrape was aimed at the wrong
+target/network:
+
+1. Update the `targets:` entry in `prometheus/scrape.yml` to the
+   backend's current internal hostname:port (it must be reachable from
+   the Prometheus host and the endpoint must be fronted by a network
+   ACL or scraped via loopback — see `AUDIT_METRICS.md`).
+2. If the scraper now runs on the **same host** as the backend and can
+   reach it on `127.0.0.1`/`::1`, it is treated as loopback and the
+   token is optional; otherwise it must send `METRICS_SCRAPE_TOKEN`
+   (see rotation above).
+3. Reload Prometheus and confirm the target is `UP`.
+
+If neither auth nor network explains a `MetricsScrapeFailing`, check
+whether the backend itself is down (no process listening) — that is a
+different incident from a misconfigured scraper, and the application
+health checks should be firing alongside this alert.
