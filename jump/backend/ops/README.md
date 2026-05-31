@@ -90,6 +90,21 @@ counter they observe.
   signal. The job also requires each dashboard to carry an explicit,
   non-empty `uid` and `title` so imports update in place instead of
   creating duplicates.
+  A sibling job, `dashboard-panel-gridpos-no-overlap`, catches the
+  same class of foot-gun one level down — *inside* a single
+  dashboard. Two panels can declare overlapping or identical
+  `gridPos` rectangles (same/intersecting `x`/`y`/`w`/`h`), and each
+  panel is individually valid JSON, so the per-dashboard parse never
+  notices; Grafana then stacks them on top of each other and one
+  panel is invisible until an operator manually drags it aside. The
+  job compares every panel against the others that share its grid
+  container (top-level panels against each other, and the panels
+  nested under each collapsed row against each other — never across
+  container levels, since a row marker and its children live in
+  different coordinate spaces), treats edge-touching panels as
+  adjacent rather than overlapping, and fails the PR naming both
+  offending panels (`id` + title), their `gridPos`, and the
+  dashboard file.
   The same workflow also runs a second job,
   `dashboard-metric-names-exported`, that closes the parse-clean-but-
   "No data"-forever gap: a panel `expr` can parse fine yet reference
