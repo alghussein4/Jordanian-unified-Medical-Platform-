@@ -159,3 +159,121 @@ class AlertRunbooksCheckTests(SimpleTestCase):
         # file/rule/URL named.
         errors = self.module.check()
         self.assertEqual(errors, [], "\n".join(errors))
+
+    def _repo_root(self) -> Path:
+        # .../jump/backend/ops/prometheus/check_alert_runbooks.py -> repo root.
+        return Path(self.module.__file__).resolve().parents[4]
+
+    def _blob_url(self, path: str) -> str:
+        return (
+            "https://github.com/Org/repo/blob/main/" + path
+        )
+
+    def test_in_repo_runbook_with_missing_file_is_flagged(self):
+        # A GitHub blob URL pointing at an in-repo runbook path that does
+        # not exist on disk must be flagged — the link would 404
+        # mid-incident.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            missing = (
+                "jump/backend/ops/runbooks/this-file-does-not-exist.md"
+            )
+            _write_rule_file(
+                d, "missing_alerts.yml",
+                self._blob_url(missing),
+                alertname="AlertMissingFile",
+            )
+            errors = [
+                e for e in self.module.check(d) if "AlertMissingFile" in e
+            ]
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("does not exist on disk", errors[0])
+            self.assertIn(missing, errors[0])
+
+    def test_in_repo_runbook_with_existing_file_no_anchor_passes(self):
+        # A blob URL pointing at a real committed runbook (no anchor)
+        # passes.
+        real = "jump/backend/ops/runbooks/audit-trail-failures.md"
+        self.assertTrue(
+            (self._repo_root() / real).is_file(),
+            "fixture assumes the real runbook is committed",
+        )
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            _write_rule_file(
+                d, "ok_alerts.yml",
+                self._blob_url(real),
+                alertname="AlertRealFile",
+            )
+            errors = [
+                e for e in self.module.check(d) if "AlertRealFile" in e
+            ]
+            self.assertEqual(errors, [], errors)
+
+    def test_in_repo_runbook_with_missing_anchor_is_flagged(self):
+        # The file exists but the ``#anchor`` does not match any heading
+        # in it — on-call lands on the runbook but misses the section.
+        real = "jump/backend/ops/runbooks/audit-trail-failures.md"
+        anchor = "no-such-heading-anywhere"
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            _write_rule_file(
+                d, "anchor_alerts.yml",
+                self._blob_url(real) + "#" + anchor,
+                alertname="AlertBadAnchor",
+            )
+            errors = [
+                e for e in self.module.check(d) if "AlertBadAnchor" in e
+            ]
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("no heading matching", errors[0])
+            self.assertIn(anchor, errors[0])
+            # A missing anchor is reported as an anchor problem, not a
+            # missing-file problem.
+            self.assertNotIn("does not exist on disk", errors[0])
+
+    def test_in_repo_runbook_with_matching_anchor_passes(self):
+        # The file exists and the ``#anchor`` resolves to a real heading
+        # ("## Routing-check heartbeat watchdog absent").
+        real = "jump/backend/ops/runbooks/audit-trail-failures.md"
+        anchor = "routing-check-heartbeat-watchdog-absent"
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            _write_rule_file(
+                d, "good_anchor_alerts.yml",
+                self._blob_url(real) + "#" + anchor,
+                alertname="AlertGoodAnchor",
+            )
+            errors = [
+                e for e in self.module.check(d) if "AlertGoodAnchor" in e
+            ]
+            self.assertEqual(errors, [], errors)
+
+    def test_heading_slugs_match_github_conventions(self):
+        # The slugifier mirrors GitHub: lower-case, punctuation dropped,
+        # spaces -> hyphens, backticks stripped, and duplicate headings
+        # get ``-1`` / ``-2`` suffixes. Headings inside fenced code
+        # blocks are ignored.
+        md = textwrap.dedent(
+            """\
+            # Top Heading!
+            ## A `code` section, with punctuation
+            ## A `code` section, with punctuation
+
+            ```
+            # not a heading (inside a fence)
+            ```
+
+            ### Routing-check heartbeat watchdog absent
+            """
+        )
+        slugs = self.module._heading_slugs(md)
+        self.assertIn("top-heading", slugs)
+        self.assertIn("a-code-section-with-punctuation", slugs)
+        self.assertIn("a-code-section-with-punctuation-1", slugs)
+        self.assertIn("routing-check-heartbeat-watchdog-absent", slugs)
+        self.assertNotIn("not-a-heading-inside-a-fence", slugs)

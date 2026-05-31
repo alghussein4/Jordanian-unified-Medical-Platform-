@@ -22,7 +22,11 @@ for each alert rule, asserts that:
   ``FIXME`` / ``XXX``), and
 * if it points at a path inside this repo
   (``jump/backend/ops/runbooks/...``, either as a bare path or as a
-  GitHub blob URL into this repo), the target file actually exists.
+  GitHub blob URL into this repo), the target file actually exists, and
+* if such an in-repo URL carries a ``#anchor`` fragment, a markdown
+  heading whose GitHub-style slug matches that anchor actually exists
+  in the target file — so on-call doesn't land on the runbook only to
+  find the linked section was renamed or deleted out from under them.
 
 Exit code: 0 on success, 1 on contract violation.
 """
@@ -45,11 +49,21 @@ RUNBOOKS_REL = "jump/backend/ops/runbooks"
 PLACEHOLDER_PATTERN = re.compile(r"REPLACE_?ME|TODO|FIXME|XXX", re.IGNORECASE)
 
 # Match GitHub blob URLs that point into this repo, capturing the
-# in-repo path. The org/repo segment is matched loosely so a rename of
-# the GitHub repo does not silently bypass the check.
+# in-repo path and any trailing ``#anchor`` fragment separately. The
+# org/repo segment is matched loosely so a rename of the GitHub repo
+# does not silently bypass the check.
 _GITHUB_BLOB_RE = re.compile(
-    r"^https?://github\.com/[^/]+/[^/]+/blob/[^/]+/(?P<path>.+?)(?:#.*)?$"
+    r"^https?://github\.com/[^/]+/[^/]+/blob/[^/]+/(?P<path>.+?)"
+    r"(?:#(?P<anchor>.*))?$"
 )
+
+# Markdown ATX heading (``#`` .. ``######`` followed by text). Trailing
+# ``#`` characters (closing ATX form) are stripped when slugifying.
+_HEADING_RE = re.compile(r"(?m)^(?P<hashes>#{1,6})[ \t]+(?P<title>.+?)[ \t]*$")
+
+# A fenced code block opener/closer (``` or ~~~). Lines inside a fence
+# that happen to start with ``#`` are comments/queries, not headings.
+_FENCE_RE = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})")
 
 
 def _iter_rule_files(directory: Path) -> Iterable[Path]:
@@ -76,23 +90,86 @@ def _iter_alert_rules(path: Path) -> Iterable[tuple[str, dict]]:
                 yield name, rule
 
 
-def _resolve_repo_path(runbook: str) -> str | None:
-    """Return an in-repo relative path if ``runbook`` points inside this
-    repo's runbooks directory, else ``None``.
+def _resolve_repo_path(runbook: str) -> tuple[str | None, str | None]:
+    """Resolve a runbook URL that points inside this repo's runbooks
+    directory.
+
+    Returns ``(relative_path, anchor)`` where ``relative_path`` is the
+    in-repo path and ``anchor`` is the lower-cased ``#fragment`` slug
+    (without the leading ``#``) or ``None`` if the URL had no fragment.
+    Returns ``(None, None)`` when the URL does not point inside the repo.
     """
     stripped = runbook.strip()
     m = _GITHUB_BLOB_RE.match(stripped)
     if m:
         candidate = m.group("path")
+        anchor = m.group("anchor")
     elif stripped.startswith(RUNBOOKS_REL):
-        candidate = stripped
+        candidate, _, anchor = stripped.partition("#")
+        anchor = anchor or None
     else:
-        return None
-    # Drop any URL fragment / query that slipped through.
-    candidate = candidate.split("#", 1)[0].split("?", 1)[0]
+        return None, None
+    # Drop any query string and (for the GitHub case) a fragment that
+    # slipped into the captured path group.
+    candidate, _, frag = candidate.partition("#")
+    if frag and anchor is None:
+        anchor = frag
+    candidate = candidate.split("?", 1)[0]
+    if anchor is not None:
+        anchor = anchor.split("?", 1)[0].strip().lower() or None
     if candidate.startswith(RUNBOOKS_REL):
-        return candidate
-    return None
+        return candidate, anchor
+    return None, None
+
+
+def _slugify_heading(title: str) -> str:
+    """Turn a markdown heading's text into a GitHub-style anchor slug.
+
+    Mirrors GitHub's algorithm closely enough for our runbooks:
+    lower-case, drop inline-code backticks, strip every character that
+    is not a word character / space / hyphen, then turn runs of
+    whitespace into single hyphens.
+    """
+    text = title.strip().lower().replace("`", "")
+    text = re.sub(r"[^\w\s-]", "", text)
+    text = re.sub(r"\s+", "-", text)
+    return text
+
+
+def _heading_slugs(text: str) -> set[str]:
+    """Return the set of GitHub-style anchor slugs for every ATX heading
+    in ``text`` (fenced code blocks are ignored), including the ``-1`` /
+    ``-2`` suffixes GitHub appends to duplicate slugs.
+    """
+    slugs: set[str] = set()
+    counts: dict[str, int] = {}
+    fence: str | None = None
+    for line in text.splitlines():
+        fence_match = _FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group("fence")[0]
+            if fence is None:
+                fence = marker
+            elif marker == fence and line.strip().startswith(fence * 3):
+                fence = None
+            continue
+        if fence is not None:
+            continue
+        heading = _HEADING_RE.match(line)
+        if not heading:
+            continue
+        # Strip optional closing-ATX trailing hashes before slugifying.
+        raw_title = re.sub(r"[ \t]+#+[ \t]*$", "", heading.group("title"))
+        slug = _slugify_heading(raw_title)
+        if not slug:
+            continue
+        if slug in counts:
+            counts[slug] += 1
+            slugs.add(f"{slug}-{counts[slug]}")
+        else:
+            counts[slug] = 0
+            slugs.add(slug)
+    return slugs
 
 
 def check(directory: Path = PROM_DIR) -> list[str]:
@@ -146,7 +223,7 @@ def check(directory: Path = PROM_DIR) -> list[str]:
                     f"will 404 when on-call clicks it at 3am."
                 )
                 continue
-            repo_path = _resolve_repo_path(runbook)
+            repo_path, anchor = _resolve_repo_path(runbook)
             if repo_path is not None:
                 target = REPO_ROOT / repo_path
                 if not target.is_file():
@@ -156,6 +233,19 @@ def check(directory: Path = PROM_DIR) -> list[str]:
                         f"Either restore the file or update the "
                         f"annotation to the new location."
                     )
+                elif anchor is not None:
+                    slugs = _heading_slugs(
+                        target.read_text(encoding="utf-8")
+                    )
+                    if anchor not in slugs:
+                        errors.append(
+                            f"{rel}: alert {alertname!r} runbook points at "
+                            f"{repo_path}#{anchor} but {repo_path!r} has no "
+                            f"heading matching #{anchor}. Either restore the "
+                            f"heading or update the annotation's anchor — "
+                            f"on-call would land on the file but miss the "
+                            f"section."
+                        )
     return errors
 
 
@@ -169,8 +259,9 @@ def main() -> int:
         return 1
     print(
         "OK: every alert rule under jump/backend/ops/prometheus/ has a "
-        "non-placeholder 'runbook' annotation, and every in-repo runbook "
-        "path resolves to a file on disk."
+        "non-placeholder 'runbook' annotation, every in-repo runbook "
+        "path resolves to a file on disk, and every '#anchor' resolves "
+        "to a matching markdown heading."
     )
     return 0
 

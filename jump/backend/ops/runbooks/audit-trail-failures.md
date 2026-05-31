@@ -349,13 +349,6 @@ preserve the probe's surrounding worker logs (filter for
 
 ## Metrics scraper not checking in
 
-This section covers the `MetricsScrapeAbsent` and `MetricsScrapeFailing`
-alerts defined in `jump/backend/ops/prometheus/audit_alerts.yml`
-(group `jump-metrics-scrape`). Background on the scrape endpoint and
-its access model lives in `jump/backend/apps/common/AUDIT_METRICS.md`.
-
-### Why these alerts exist
-
 Every audit-failure alert above evaluates against
 `audit_record_failures_total`, which only exists in Prometheus if the
 `/api/v1/metrics` endpoint is being scraped successfully. Now that the
