@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import axios from "axios";
 import { Link } from "react-router-dom";
+import { api } from "../../lib/api";
 import { useT } from "../../lib/i18n";
 import { Button, Card } from "../../components/UI";
 import { Icon } from "../../components/Icons";
@@ -32,7 +32,7 @@ export default function Signup() {
   });
 
   useEffect(() => {
-    axios.get("/api/v1/hospitals")
+    api.get("/hospitals")
       .then(({ data }) => setHospitals(Array.isArray(data) ? data : data?.results || []))
       .catch(() => setHospitals([]));
   }, []);
@@ -57,7 +57,7 @@ export default function Signup() {
         password: form.password,
       };
       if (needsHospital) payload.hospital_id = Number(form.hospital_id);
-      const { data } = await axios.post("/api/v1/auth/signup", payload);
+      const { data } = await api.post("/auth/signup", payload);
       setDone(data);
     } catch (ex) {
       const d = ex?.response?.data;

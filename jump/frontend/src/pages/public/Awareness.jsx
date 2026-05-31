@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import axios from "axios";
 import { useT } from "../../lib/i18n";
+import { api } from "../../lib/api";
 import { Icon } from "../../components/Icons";
 
 const STEP_ICONS = {
@@ -55,7 +55,7 @@ export default function Awareness() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    axios.get("/api/v1/portal/awareness")
+    api.get("/portal/awareness")
       .then(r => setData(r.data))
       .catch(() => {})
       .finally(() => setLoading(false));

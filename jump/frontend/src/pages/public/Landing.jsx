@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import axios from "axios";
 
+import { api } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
 import { useT } from "../../lib/i18n";
 import { Icon } from "../../components/Icons";
@@ -31,8 +31,8 @@ export default function Landing() {
   const [faqLoading, setFaqLoading] = useState(true);
 
   useEffect(() => {
-    axios
-      .get("/api/v1/portal/stats")
+    api
+      .get("/portal/stats")
       .then((r) =>
         setStats({
           hospitals_count: r.data.hospitals_count ?? null,
@@ -41,8 +41,8 @@ export default function Landing() {
         }),
       )
       .catch(() => {});
-    axios
-      .get("/api/v1/portal/faq")
+    api
+      .get("/portal/faq")
       .then((r) => setFaqs(Array.isArray(r.data) ? r.data : []))
       .catch(() => {})
       .finally(() => setFaqLoading(false));

@@ -27,8 +27,14 @@ export function clearSession() {
   localStorage.removeItem(USER_KEY);
 }
 
+// In dev the React app talks to Django through Vite's same-origin /api proxy,
+// so the relative default works. In production the static frontend is served
+// from a different origin than the API, so the backend base URL is injected at
+// build time via VITE_API_BASE_URL (e.g. https://<backend>.up.railway.app/api/v1).
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api/v1";
+
 export const api = axios.create({
-  baseURL: "/api/v1",
+  baseURL: API_BASE_URL,
   headers: { "Content-Type": "application/json" },
 });
 
@@ -56,7 +62,7 @@ api.interceptors.response.use(
       if (!refresh) throw error;
       try {
         if (!refreshing) {
-          refreshing = axios.post("/api/v1/auth/refresh", { refresh })
+          refreshing = axios.post(`${API_BASE_URL}/auth/refresh`, { refresh })
             .then((resp) => {
               setSession({ access: resp.data.access });
               return resp.data.access;

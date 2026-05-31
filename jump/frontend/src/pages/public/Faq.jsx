@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import axios from "axios";
 import { Card, Badge, LoadingBlock } from "../../components/UI";
+import { api } from "../../lib/api";
 import { useT } from "../../lib/i18n";
 
 const TABS = [
@@ -17,7 +17,7 @@ export default function Faq() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    axios.get("/api/v1/portal/faq")
+    api.get("/portal/faq")
       .then((r) => setItems(r.data))
       .finally(() => setLoading(false));
   }, []);

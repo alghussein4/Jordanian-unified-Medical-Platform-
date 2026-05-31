@@ -1,6 +1,6 @@
 import { useState } from "react";
-import axios from "axios";
 import { useT } from "../../lib/i18n";
+import { api } from "../../lib/api";
 import { Button, Card, Badge } from "../../components/UI";
 import { Icon } from "../../components/Icons";
 import {
@@ -63,7 +63,7 @@ export default function Register() {
     setSubmitting(true);
     setError("");
     try {
-      const { data } = await axios.post("/api/v1/portal/register", form);
+      const { data } = await api.post("/portal/register", form);
       setSubmitted({
         detail:
           data?.detail ||
