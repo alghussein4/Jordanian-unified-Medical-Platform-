@@ -61,6 +61,20 @@ EXPECTED_RULE_LABELS: dict[str, dict[str, str]] = {
         "service": "jump-backend",
         "component": "audit-trail",
     },
+    # Deadman signals for the /api/v1/metrics scraper. Unlike the
+    # audit rules above, these are not backed by a canary spec, so the
+    # severity is pinned literally: a rename/drop of these labels would
+    # silently re-route or drop the alert in Alertmanager.
+    "MetricsScrapeAbsent": {
+        "severity": "warning",
+        "service": "jump-backend",
+        "component": "audit-trail",
+    },
+    "MetricsScrapeFailing": {
+        "severity": "warning",
+        "service": "jump-backend",
+        "component": "audit-trail",
+    },
 }
 
 

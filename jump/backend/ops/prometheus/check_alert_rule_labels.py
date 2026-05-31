@@ -47,6 +47,21 @@ EXPECTED_RULE_LABELS: dict[str, dict[str, str]] = {
         "service": "jump-backend",
         "component": "audit-trail",
     },
+    # Deadman signals for the /api/v1/metrics scraper (added in the
+    # scraper-down work). These have no backing canary spec, so the
+    # severity is pinned literally here: a rename/drop of
+    # severity/service/component would re-route or drop the alert in
+    # Alertmanager, so the contract must catch it at PR time.
+    "MetricsScrapeAbsent": {
+        "severity": "warning",
+        "service": "jump-backend",
+        "component": "audit-trail",
+    },
+    "MetricsScrapeFailing": {
+        "severity": "warning",
+        "service": "jump-backend",
+        "component": "audit-trail",
+    },
 }
 
 # Annotations the on-call runbook relies on. ``summary`` and
