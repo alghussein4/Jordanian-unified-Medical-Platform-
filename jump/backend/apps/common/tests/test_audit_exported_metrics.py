@@ -210,6 +210,15 @@ class CheckerRulesTests(_CheckerFixtureMixin, SimpleTestCase):
         self._write_rule(UNEXPORTED_METRIC)
         self.assertEqual(self._run("--rules"), 1)
 
+    def test_rule_referencing_prometheus_synthetic_metric_passes(self):
+        # ``up`` is synthesized by Prometheus for every scrape target and
+        # is never exported by the backend ``/metrics`` endpoint, yet
+        # scrape-health alerts (absent(up{...})) reference it by design.
+        # The checker must treat ``up`` (and the scrape_* / ALERTS
+        # families) as available rather than flag it as unexported.
+        self._write_rule("up")
+        self.assertEqual(self._run("--rules"), 0)
+
     def test_no_rule_references_is_treated_as_a_regression(self):
         # An empty rules dir means the extractor found nothing to check;
         # the checker must fail rather than report a vacuous success.
