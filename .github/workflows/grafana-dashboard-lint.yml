@@ -703,14 +703,27 @@ jobs:
           # set is closed, the values) that the backend metrics, the scrape
           # job, and the rule files actually attach.
 
-          # ---- 1. Label NAMES whose VALUES are dynamic (open set) ----
+          # ---- 1. Per-metric label NAMES from apps/common/metrics.py ----
           #
-          # Counter labelnames in apps/common/metrics.py are set by the
-          # application at runtime to arbitrary values (an `action`, an
-          # `entity_type`, ...), so we can validate that the label NAME exists
-          # but must NOT validate its value. Importing the module (rather than
-          # grepping for `labelnames=`) means we read the real declared label
-          # sets, including any added later.
+          # Counter labelnames are NOT universal. `action`/`entity_type` only
+          # exist on audit_record_failures_total; `alert_name`/`severity` only
+          # on audit_canary_webhook_failures_total; the probe counters carry no
+          # labels at all. Validating each panel selector against the GLOBAL
+          # union of every emitted label name lets a panel filter one metric on
+          # another metric's label and still pass — e.g.
+          # audit_record_failures_total{alert_name="x"} matches nothing because
+          # alert_name lives on a *different* counter, yet alert_name is a
+          # "known" label globally. So we map each metric NAME to the set of
+          # labelnames THAT metric actually carries and, in step 4, validate
+          # each selector against the metric it filters in the same expr.
+          #
+          # Importing the module (rather than grepping for `labelnames=`) means
+          # we read the real declared label sets, including any added later, and
+          # keeps this agnostic to the metric type (Counter today, maybe Gauge
+          # tomorrow). prometheus_client stores a counter's base name on
+          # `_name` WITHOUT the `_total` suffix that the exposed time series
+          # carries and that the dashboard exprs use, so register each labelset
+          # under every name the series can appear as.
           metrics_path = pathlib.Path(os.environ["METRICS_MODULE"])
           spec = importlib.util.spec_from_file_location(
               "jump_backend_metrics", metrics_path
@@ -718,22 +731,40 @@ jobs:
           module = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(module)
 
-          dynamic_label_names = set()
+          metric_own_labels: dict[str, set[str]] = {}
+          all_counter_labels: set[str] = set()
           for obj in vars(module).values():
               # Every prometheus_client metric wrapper stores its declared
-              # label names on `_labelnames`; reading it keeps this agnostic
-              # to the metric type (Counter today, maybe Gauge tomorrow).
-              labelnames = getattr(obj, "_labelnames", None)
-              if labelnames:
-                  dynamic_label_names.update(labelnames)
+              # label names on `_labelnames` (an empty tuple for an unlabelled
+              # counter); the presence of the attribute is what marks a real
+              # metric instance vs. an unrelated module global.
+              if not hasattr(obj, "_labelnames"):
+                  continue
+              base = getattr(obj, "_name", None)
+              if not base:
+                  continue
+              labels = set(getattr(obj, "_labelnames", ()) or ())
+              all_counter_labels.update(labels)
+              names = {base}
+              if getattr(obj, "_type", None) == "counter":
+                  # A Counter's exposed series carry the `_total` suffix (and
+                  # `_created` is its companion timestamp gauge); panels filter
+                  # the `_total` series, so register the labelset under it too.
+                  names.add(f"{base}_total")
+                  names.add(f"{base}_created")
+              for n in names:
+                  metric_own_labels.setdefault(n, set()).update(labels)
 
-          # ---- 2. Label NAME -> closed VALUE set from scrape + rule files ----
+          # ---- 2. Universal labels every series gets (scrape + rules) ----
           #
-          # The scrape job's static_configs labels and the rule files' per-rule
-          # `labels:` blocks attach a FIXED, enumerable value to each label
-          # (service=jump-backend, severity=warning|page, ...). For those we can
-          # validate the value too, which is what catches the headline case: a
-          # scrape-label value rename that the dashboard panel did not follow.
+          # Unlike counter labelnames, these attach to series regardless of
+          # which metric they belong to: the scrape job's static_configs labels
+          # plus `job`/`instance`, and the rule files' per-rule `labels:`
+          # blocks. They are valid on ANY metric, so step 4 adds them to every
+          # metric's allowed set. Where the value is a FIXED, enumerable string
+          # we record it so `=` matchers can be value-checked too — this is
+          # what catches the scrape-label-value-rename case.
+          universal_dynamic: set[str] = set()
           closed_values: dict[str, set[str]] = {}
 
           def add_closed(name: str, value: str) -> None:
@@ -751,11 +782,12 @@ jobs:
                       add_closed(str(name), str(value))
               for relabel in job.get("relabel_configs") or []:
                   # A relabel target (e.g. `instance` from __address__) is a
-                  # real label name but its value is computed at scrape time,
-                  # so treat it as dynamic-valued: validate the name, not value.
+                  # real, universal label name but its value is computed at
+                  # scrape time, so treat it as open-valued: validate the name,
+                  # not the value.
                   target_label = relabel.get("target_label")
                   if target_label:
-                      dynamic_label_names.add(str(target_label))
+                      universal_dynamic.add(str(target_label))
 
           rule_files = [
               p.strip()
@@ -769,44 +801,68 @@ jobs:
                       for name, value in (rule.get("labels") or {}).items():
                           add_closed(str(name), str(value))
 
-          # A label name that is BOTH a counter labelname and a static/rule
-          # label has an open value set in practice (the application can emit
-          # any value), so its value must not be validated even though some
-          # rule pins a value. Demote any such overlap to name-only.
-          known_names = dynamic_label_names | set(closed_values) | {"instance", "job"}
+          # Labels valid on EVERY series, by name. `instance`/`job` are
+          # belt-and-suspenders in case the scrape config ever drops them.
+          universal_names = universal_dynamic | set(closed_values) | {"instance", "job"}
 
-          if not known_names:
+          # Global union, used only as the fallback for a selector we cannot
+          # tie to a known backend counter (see step 4).
+          known_names = universal_names | all_counter_labels
+
+          if not metric_own_labels or not known_names:
               print(
-                  "::error::No emitted label names discovered from metrics, "
-                  "scrape, or rule files — did the introspection regress?",
+                  "::error::No emitted metric/label names discovered from "
+                  "metrics, scrape, or rule files — did the introspection "
+                  "regress?",
                   file=sys.stderr,
               )
               sys.exit(1)
 
-          print(f"Discovered {len(known_names)} emitted label name(s):")
-          for name in sorted(known_names):
-              if name in dynamic_label_names:
-                  print(f"  - {name} (any value)")
-              else:
+          print(f"Discovered {len(metric_own_labels)} metric name(s) with own labels:")
+          for metric in sorted(metric_own_labels):
+              own = ", ".join(sorted(metric_own_labels[metric])) or "(no own labels)"
+              print(f"  - {metric}: {own}")
+          print(f"Discovered {len(universal_names)} universal label name(s):")
+          for name in sorted(universal_names):
+              if name in closed_values and name not in universal_dynamic:
                   print(f"  - {name} = {{{', '.join(sorted(closed_values[name]))}}}")
+              else:
+                  print(f"  - {name} (any value)")
 
-          # ---- 3. Extract {label op "value"} selector pairs from each panel ----
+          # ---- 3. Extract (metric, {label op "value"}) pairs from each panel -
           #
-          # Pull every {...} selector block out of each expr, then each
-          # `name op "value"` matcher within it. Only the `=` exact-match
-          # operator constrains a series to a single value, so value
-          # validation is limited to `=`; `!=`, `=~`, `!~` only need a valid
-          # label NAME (a regex/negative matcher against an absent label is a
-          # no-op, but a name typo there is still worth flagging).
-          SELECTOR_BLOCK = re.compile(r"\{[^}]*\}")
+          # A PromQL instant-vector selector is `metric_name{matchers}` (or, in
+          # the rarer form, `{__name__="metric_name", matchers}`). To validate a
+          # selector against the labels THAT metric carries we must capture the
+          # metric name attached to each `{...}` block, not just the matchers.
+          # The metric name is the identifier immediately to the left of the
+          # opening brace; if there isn't one we fall back to an inline
+          # `__name__="..."` matcher, and if neither is present the block is
+          # left metric-less (validated against the global union in step 4).
+          #
+          # Only the `=` exact-match operator constrains a series to a single
+          # value, so value validation is limited to `=`; `!=`, `=~`, `!~` only
+          # need a valid label NAME (a regex/negative matcher against an absent
+          # label is a no-op, but a name typo there is still worth flagging).
+          SELECTOR_BLOCK = re.compile(r"([a-zA-Z_:][a-zA-Z0-9_:]*)?\s*\{([^}]*)\}")
           MATCHER = re.compile(
               r'([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!=|!~|=)\s*"((?:[^"\\]|\\.)*)"'
           )
 
           def selectors_in(expr: str):
-              for block in SELECTOR_BLOCK.findall(expr):
-                  for name, op, value in MATCHER.findall(block):
-                      yield name, op, value
+              for block_match in SELECTOR_BLOCK.finditer(expr):
+                  metric = block_match.group(1) or None
+                  matchers = MATCHER.findall(block_match.group(2))
+                  if metric is None:
+                      # No leading metric name — recover it from an inline
+                      # __name__="metric" exact matcher if the expr uses that
+                      # form, so the selector can still be tied to a metric.
+                      for m_name, m_op, m_value in matchers:
+                          if m_name == "__name__" and m_op == "=":
+                              metric = m_value
+                              break
+                  for name, op, value in matchers:
+                      yield metric, name, op, value
 
           dashboard_path = pathlib.Path(os.environ["DASHBOARD"])
           dashboard = json.loads(dashboard_path.read_text())
@@ -816,19 +872,20 @@ jobs:
                   yield panel
                   yield from walk_panels(panel.get("panels"))
 
-          selectors = []  # (panel_id, title, ref_id, expr, name, op, value)
+          selectors = []  # (panel_id, title, ref_id, expr, metric, name, op, value)
           for panel in walk_panels(dashboard.get("panels")):
               for target in panel.get("targets") or []:
                   expr = target.get("expr")
                   if not expr or not isinstance(expr, str):
                       continue
-                  for name, op, value in selectors_in(expr):
+                  for metric, name, op, value in selectors_in(expr):
                       selectors.append(
                           (
                               panel.get("id", "?"),
                               panel.get("title", "<untitled>"),
                               target.get("refId", "?"),
                               expr,
+                              metric,
                               name,
                               op,
                               value,
@@ -845,26 +902,62 @@ jobs:
               sys.exit(1)
 
           print(f"\nFound {len(selectors)} label selector(s) across panels:")
-          for panel_id, title, ref_id, _expr, name, op, value in selectors:
-              print(f"  panel #{panel_id} {title!r} [{ref_id}] -> {name}{op}{value!r}")
+          for panel_id, title, ref_id, _expr, metric, name, op, value in selectors:
+              on = f" on {metric}" if metric else ""
+              print(f"  panel #{panel_id} {title!r} [{ref_id}] -> {name}{op}{value!r}{on}")
 
-          # ---- 4. Validate names (all matchers) and values (= matchers) ----
+          # ---- 4. Validate each selector against the metric it filters --------
+          #
+          # For a selector that filters a KNOWN backend counter, the valid
+          # label names are that metric's own labelnames PLUS the universal
+          # scrape/rule labels every series gets — NOT the global union. This is
+          # what catches a panel that filters a metric on a label belonging to a
+          # different metric (e.g. audit_record_failures_total{alert_name="x"}).
+          # For a selector we cannot tie to a known counter (a bare selector, a
+          # recording-rule output, the synthetic `up` series, etc.) the
+          # metric-NAME axis is the sibling exported-metrics job's concern, so
+          # we fall back to the global union to avoid false-flagging a label some
+          # other series legitimately carries.
           failures = []
-          for panel_id, title, ref_id, expr, name, op, value in selectors:
+          for panel_id, title, ref_id, expr, metric, name, op, value in selectors:
               if name.startswith("__"):
                   # Internal labels like __name__ are not declared by the
                   # backend / scrape / rules; skip rather than false-flag.
                   continue
-              if name not in known_names:
+
+              metric_known = metric is not None and metric in metric_own_labels
+              if metric_known:
+                  own_labels = metric_own_labels[metric]
+                  valid_names = universal_names | own_labels
+              else:
+                  # Unknown / unresolvable metric: name-axis handled elsewhere.
+                  own_labels = all_counter_labels
+                  valid_names = known_names
+
+              if name not in valid_names:
+                  if metric_known:
+                      own = ", ".join(sorted(own_labels)) or "(none)"
+                      why = (
+                          f"metric {metric!r} never carries label {name!r} — its "
+                          f"own labels are {{{own}}} plus universal scrape/rule "
+                          "labels; this selector matches no series"
+                      )
+                  else:
+                      why = "no metric, scrape job, or rule emits this label name"
                   failures.append(
-                      (panel_id, title, ref_id, expr, name, op, value,
-                       "no metric, scrape job, or rule emits this label name")
+                      (panel_id, title, ref_id, expr, name, op, value, why)
                   )
                   continue
+
+              # Value check (only `=` matchers). Validate the value only when it
+              # is genuinely closed for THIS series: a name that is the metric's
+              # own counter label or a relabel target has an open value set even
+              # if some rule pins one value, so skip those.
               if (
                   op == "="
                   and name in closed_values
-                  and name not in dynamic_label_names
+                  and name not in universal_dynamic
+                  and name not in own_labels
               ):
                   if value not in closed_values[name]:
                       known = ", ".join(sorted(closed_values[name]))
@@ -875,10 +968,12 @@ jobs:
 
           if failures:
               print(
-                  "\n::error::Dashboard panel(s) filter on a label/value that "
-                  "nothing emits. Either a counter labelname, scrape-job static "
-                  "label, or rule label was renamed and the panel selector needs "
-                  "to follow, or the selector typo'd a label name/value:",
+                  "\n::error::Dashboard panel(s) filter on a label/value the "
+                  "metric they query does not carry. Either a counter labelname, "
+                  "scrape-job static label, or rule label was renamed and the "
+                  "panel selector needs to follow, the selector typo'd a label "
+                  "name/value, or the panel filters one metric on a label that "
+                  "belongs to a different metric:",
                   file=sys.stderr,
               )
               for panel_id, title, ref_id, expr, name, op, value, why in failures:
@@ -890,5 +985,5 @@ jobs:
                   )
               sys.exit(1)
 
-          print("\nAll panel label selectors match a label something emits.")
+          print("\nAll panel label selectors match a label their metric emits.")
           PY
