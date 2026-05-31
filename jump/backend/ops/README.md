@@ -114,6 +114,30 @@ counter they observe.
   notices. The check re-runs whenever `metrics.py` itself changes, not
   just when a dashboard is touched. Reproduce locally with
   `python jump/backend/ops/check_exported_metrics.py --dashboards`.
+  The same workflow runs a further job,
+  `dashboard-label-selectors-emitted`, that closes the same gap on
+  the label-*selector* axis: a panel `expr` can parse fine and
+  reference an exported metric yet still go "No data" forever because
+  a `label="value"` matcher no longer matches anything — e.g.
+  `audit_record_failures_total{service="jump-backend"}` after the
+  scrape job's static label value is renamed to `service="jump_backend"`,
+  or a panel hard-coding a label name nothing attaches. The job
+  builds the set of label *names* the backend emits from the union of
+  (counter `labelnames` introspected out of `apps/common/metrics.py`,
+  the `static_configs` labels plus relabel `target_label`s and the
+  implicit `job` label from `prometheus/scrape.yml`, and the per-rule
+  `labels:` blocks in `prometheus/audit_alerts.yml`), extracts every
+  `{label op "value"}` matcher from each panel `expr`, and fails the
+  PR if a selector filters on a label name nothing emits. For the
+  labels whose value set is *closed* — the scrape-job static labels,
+  the implicit `job`, and the rule labels (counter labelnames and the
+  relabel `instance` label have runtime-dynamic values, so only their
+  names are validated) — it also checks the `=` matcher value against
+  the emitted value(s), which is what catches the scrape-label value
+  rename above. Because this job depends on `metrics.py`, `scrape.yml`,
+  and `audit_alerts.yml`, the workflow's path filters include those
+  files too, so a rename in any of them re-runs the lint on the same
+  PR rather than letting the change that breaks a panel slip through.
 
 ## How to apply
 

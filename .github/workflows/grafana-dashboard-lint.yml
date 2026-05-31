@@ -8,7 +8,15 @@ on:
       # A metric renamed/removed here can leave a panel that parses clean
       # but shows "No data" forever, so changes to the registry must
       # re-run this lint even when no dashboard is touched in the same PR.
+      # The label-selector job below also validates panel selectors against
+      # the labels the backend metrics, scrape job, and rule files emit, so
+      # a rename in any of those sources must re-run this workflow too —
+      # otherwise the very change that breaks a panel selector (e.g. a
+      # scrape-label value rename) would slip through because it never
+      # triggered the lint.
       - "jump/backend/apps/common/metrics.py"
+      - "jump/backend/ops/prometheus/scrape.yml"
+      - "jump/backend/ops/prometheus/audit_alerts.yml"
       - ".github/workflows/grafana-dashboard-lint.yml"
   push:
     branches:
@@ -17,6 +25,8 @@ on:
       - "jump/backend/ops/grafana/**"
       - "jump/backend/ops/check_exported_metrics.py"
       - "jump/backend/apps/common/metrics.py"
+      - "jump/backend/ops/prometheus/scrape.yml"
+      - "jump/backend/ops/prometheus/audit_alerts.yml"
       - ".github/workflows/grafana-dashboard-lint.yml"
 
 jobs:
@@ -355,3 +365,243 @@ jobs:
         # renamed in apps/common/metrics.py that forgets to update a panel
         # here is caught in CI instead of going silent ("No data" forever).
         run: python jump/backend/ops/check_exported_metrics.py --dashboards
+
+  dashboard-label-selectors-emitted:
+    name: Panel label selectors actually emitted
+    runs-on: ubuntu-latest
+    env:
+      DASHBOARD: "jump/backend/ops/grafana/audit_trail_dashboard.json"
+      METRICS_MODULE: "jump/backend/apps/common/metrics.py"
+      SCRAPE_FILE: "jump/backend/ops/prometheus/scrape.yml"
+      RULE_FILES: "jump/backend/ops/prometheus/audit_alerts.yml"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install prometheus_client and PyYAML
+        run: |
+          set -euo pipefail
+          # prometheus-client is pinned to the version the backend ships (see
+          # jump/backend/requirements.txt) so the label-name set we introspect
+          # matches what the backend actually exposes. PyYAML parses the scrape
+          # job and rule files; pin it so a future PyYAML release that changes
+          # parsing behaviour does not silently shift this lint.
+          pip install "prometheus-client==0.20.0" "PyYAML==6.0.3"
+
+      - name: Assert every panel label selector is emitted by something
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import importlib.util
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+
+          import yaml
+
+          # The exported-metrics sibling job closes the gap on the metric-NAME
+          # axis (a panel referencing a metric the backend no longer emits). A
+          # panel can still go silently blank on the label-SELECTOR axis: the
+          # metric is exported but a `label="value"` matcher no longer matches
+          # anything — e.g. `service="jump-backend"` after the scrape job's
+          # static label value is renamed, or a typo'd label name. This job
+          # checks each selector pair against the labels (and, where the value
+          # set is closed, the values) that the backend metrics, the scrape
+          # job, and the rule files actually attach.
+
+          # ---- 1. Label NAMES whose VALUES are dynamic (open set) ----
+          #
+          # Counter labelnames in apps/common/metrics.py are set by the
+          # application at runtime to arbitrary values (an `action`, an
+          # `entity_type`, ...), so we can validate that the label NAME exists
+          # but must NOT validate its value. Importing the module (rather than
+          # grepping for `labelnames=`) means we read the real declared label
+          # sets, including any added later.
+          metrics_path = pathlib.Path(os.environ["METRICS_MODULE"])
+          spec = importlib.util.spec_from_file_location(
+              "jump_backend_metrics", metrics_path
+          )
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+
+          dynamic_label_names = set()
+          for obj in vars(module).values():
+              # Every prometheus_client metric wrapper stores its declared
+              # label names on `_labelnames`; reading it keeps this agnostic
+              # to the metric type (Counter today, maybe Gauge tomorrow).
+              labelnames = getattr(obj, "_labelnames", None)
+              if labelnames:
+                  dynamic_label_names.update(labelnames)
+
+          # ---- 2. Label NAME -> closed VALUE set from scrape + rule files ----
+          #
+          # The scrape job's static_configs labels and the rule files' per-rule
+          # `labels:` blocks attach a FIXED, enumerable value to each label
+          # (service=jump-backend, severity=warning|page, ...). For those we can
+          # validate the value too, which is what catches the headline case: a
+          # scrape-label value rename that the dashboard panel did not follow.
+          closed_values: dict[str, set[str]] = {}
+
+          def add_closed(name: str, value: str) -> None:
+              closed_values.setdefault(name, set()).add(value)
+
+          scrape_path = pathlib.Path(os.environ["SCRAPE_FILE"])
+          scrape = yaml.safe_load(scrape_path.read_text()) or {}
+          for job in scrape.get("scrape_configs") or []:
+              job_name = job.get("job_name")
+              if job_name:
+                  # Prometheus attaches `job=<job_name>` to every series.
+                  add_closed("job", str(job_name))
+              for static_config in job.get("static_configs") or []:
+                  for name, value in (static_config.get("labels") or {}).items():
+                      add_closed(str(name), str(value))
+              for relabel in job.get("relabel_configs") or []:
+                  # A relabel target (e.g. `instance` from __address__) is a
+                  # real label name but its value is computed at scrape time,
+                  # so treat it as dynamic-valued: validate the name, not value.
+                  target_label = relabel.get("target_label")
+                  if target_label:
+                      dynamic_label_names.add(str(target_label))
+
+          rule_files = [
+              p.strip()
+              for p in os.environ["RULE_FILES"].split(",")
+              if p.strip()
+          ]
+          for rule_file in rule_files:
+              doc = yaml.safe_load(pathlib.Path(rule_file).read_text()) or {}
+              for group in doc.get("groups") or []:
+                  for rule in group.get("rules") or []:
+                      for name, value in (rule.get("labels") or {}).items():
+                          add_closed(str(name), str(value))
+
+          # A label name that is BOTH a counter labelname and a static/rule
+          # label has an open value set in practice (the application can emit
+          # any value), so its value must not be validated even though some
+          # rule pins a value. Demote any such overlap to name-only.
+          known_names = dynamic_label_names | set(closed_values) | {"instance", "job"}
+
+          if not known_names:
+              print(
+                  "::error::No emitted label names discovered from metrics, "
+                  "scrape, or rule files — did the introspection regress?",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print(f"Discovered {len(known_names)} emitted label name(s):")
+          for name in sorted(known_names):
+              if name in dynamic_label_names:
+                  print(f"  - {name} (any value)")
+              else:
+                  print(f"  - {name} = {{{', '.join(sorted(closed_values[name]))}}}")
+
+          # ---- 3. Extract {label op "value"} selector pairs from each panel ----
+          #
+          # Pull every {...} selector block out of each expr, then each
+          # `name op "value"` matcher within it. Only the `=` exact-match
+          # operator constrains a series to a single value, so value
+          # validation is limited to `=`; `!=`, `=~`, `!~` only need a valid
+          # label NAME (a regex/negative matcher against an absent label is a
+          # no-op, but a name typo there is still worth flagging).
+          SELECTOR_BLOCK = re.compile(r"\{[^}]*\}")
+          MATCHER = re.compile(
+              r'([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!=|!~|=)\s*"((?:[^"\\]|\\.)*)"'
+          )
+
+          def selectors_in(expr: str):
+              for block in SELECTOR_BLOCK.findall(expr):
+                  for name, op, value in MATCHER.findall(block):
+                      yield name, op, value
+
+          dashboard_path = pathlib.Path(os.environ["DASHBOARD"])
+          dashboard = json.loads(dashboard_path.read_text())
+
+          def walk_panels(panels):
+              for panel in panels or []:
+                  yield panel
+                  yield from walk_panels(panel.get("panels"))
+
+          selectors = []  # (panel_id, title, ref_id, expr, name, op, value)
+          for panel in walk_panels(dashboard.get("panels")):
+              for target in panel.get("targets") or []:
+                  expr = target.get("expr")
+                  if not expr or not isinstance(expr, str):
+                      continue
+                  for name, op, value in selectors_in(expr):
+                      selectors.append(
+                          (
+                              panel.get("id", "?"),
+                              panel.get("title", "<untitled>"),
+                              target.get("refId", "?"),
+                              expr,
+                              name,
+                              op,
+                              value,
+                          )
+                      )
+
+          if not selectors:
+              print(
+                  f"::error::No label selectors extracted from any panel expr "
+                  f"in {dashboard_path}. Either no panel filters by label "
+                  "(unexpected for this dashboard) or the extractor regressed.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print(f"\nFound {len(selectors)} label selector(s) across panels:")
+          for panel_id, title, ref_id, _expr, name, op, value in selectors:
+              print(f"  panel #{panel_id} {title!r} [{ref_id}] -> {name}{op}{value!r}")
+
+          # ---- 4. Validate names (all matchers) and values (= matchers) ----
+          failures = []
+          for panel_id, title, ref_id, expr, name, op, value in selectors:
+              if name.startswith("__"):
+                  # Internal labels like __name__ are not declared by the
+                  # backend / scrape / rules; skip rather than false-flag.
+                  continue
+              if name not in known_names:
+                  failures.append(
+                      (panel_id, title, ref_id, expr, name, op, value,
+                       "no metric, scrape job, or rule emits this label name")
+                  )
+                  continue
+              if (
+                  op == "="
+                  and name in closed_values
+                  and name not in dynamic_label_names
+              ):
+                  if value not in closed_values[name]:
+                      known = ", ".join(sorted(closed_values[name]))
+                      failures.append(
+                          (panel_id, title, ref_id, expr, name, op, value,
+                           f"value not emitted; emitted value(s): {known}")
+                      )
+
+          if failures:
+              print(
+                  "\n::error::Dashboard panel(s) filter on a label/value that "
+                  "nothing emits. Either a counter labelname, scrape-job static "
+                  "label, or rule label was renamed and the panel selector needs "
+                  "to follow, or the selector typo'd a label name/value:",
+                  file=sys.stderr,
+              )
+              for panel_id, title, ref_id, expr, name, op, value, why in failures:
+                  print(
+                      f"::error file={dashboard_path}::"
+                      f"panel #{panel_id} {title!r} [{ref_id}] selector "
+                      f"{name}{op}{value!r} — {why}. expr: {expr}",
+                      file=sys.stderr,
+                  )
+              sys.exit(1)
+
+          print("\nAll panel label selectors match a label something emits.")
+          PY
