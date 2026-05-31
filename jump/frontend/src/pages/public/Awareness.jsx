@@ -126,11 +126,20 @@ export default function Awareness() {
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
             <StatCard value={data.statistics.patients_on_waitlist.toLocaleString()} label="On Waitlist" />
             <StatCard value={data.statistics.average_wait_years + " yrs"} label="Avg Wait" />
-            <StatCard value={data.statistics.lives_saved_per_donor} label="Lives / Donor" />
+            <StatCard value={"~" + data.statistics.lives_saved_per_donor + "*"} label="Lives / Donor" />
             <StatCard value={data.statistics.registered_donors_jordan.toLocaleString()} label="Registered Donors" />
-            <StatCard value={data.statistics.transplants_performed_2024} label="Transplants 2024" />
+            <StatCard value={data.statistics.transplants_performed} label="Transplants" />
             <StatCard value={data.statistics.hospitals_authorized} label="Auth. Hospitals" />
           </div>
+          <p className="mt-4 text-center text-[0.7rem] text-muted">
+            {"* "}
+            {ar
+              ? "تقدير دولي للأرواح التي يمكن إنقاذها لكل متبرع وليس رقما من منصة JUMP — المصدر: "
+              : "External estimate of lives that can be saved per donor, not a JUMP platform figure — source: "}
+            {ar
+              ? data.statistics.lives_saved_per_donor_source_ar
+              : data.statistics.lives_saved_per_donor_source_en}
+          </p>
         </div>
       </section>
 

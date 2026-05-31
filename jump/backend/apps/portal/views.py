@@ -1,7 +1,7 @@
 from django.core.cache import cache
 from django.core.mail import send_mail
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Count, Sum
 from django.utils import timezone
 from rest_framework import generics
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
@@ -186,7 +186,6 @@ def stats(request):
         is_verified=True,
         coordination_donor__status="consented",
     ).count()
-    BASE_REGISTERED = 23847
 
     hospitals_count = Hospital.objects.count()
     governorates_count = (
@@ -197,11 +196,10 @@ def stats(request):
     )
 
     payload = {
-        # legacy donor / waiting-list counters — still aggregate-only
+        # legacy donor / waiting-list counters — aggregate-only, all DB-backed
         "waiting_list_count": waiting_count,
         "deaths_last_month": deaths_last_month,
-        "total_registered_donors": BASE_REGISTERED + total_donors,
-        "lives_saved_per_donor": 8,
+        "total_registered_donors": total_donors,
         # landing-page counters
         "hospitals_count": hospitals_count,
         "governorates_count": governorates_count,
@@ -229,7 +227,10 @@ def awareness(request):
     """Public organ donation awareness portal — structured educational content.
 
     Statistics are computed live from the database. The only exception is
-    ``lives_saved_per_donor``, a fixed medical constant with no DB source.
+    ``lives_saved_per_donor``, an external international medical estimate (WHO)
+    that has no DB source and is therefore returned alongside an explicit
+    ``lives_saved_per_donor_source`` attribution so the frontend can label it
+    as an external figure rather than a JUMP platform metric.
     """
     # Average time recipients have currently spent on the waiting list.
     now = timezone.now()
@@ -239,6 +240,19 @@ def awareness(request):
         average_wait_years = round(avg_seconds / (365.25 * 24 * 3600), 1)
     else:
         average_wait_years = 0
+
+    # Real share of the active waiting list per organ, computed from the DB
+    # instead of hardcoded percentages.
+    organ_counts = {
+        row["organ_needed"]: row["c"]
+        for row in WaitingListEntry.objects.values("organ_needed").annotate(c=Count("id"))
+    }
+    total_waiting = sum(organ_counts.values())
+
+    def waitlist_pct(organ_key):
+        if not total_waiting:
+            return 0
+        return round(100 * organ_counts.get(organ_key, 0) / total_waiting)
 
     return Response({
         "hero": {
@@ -250,11 +264,15 @@ def awareness(request):
         "statistics": {
             "patients_on_waitlist": WaitingListEntry.objects.count(),
             "average_wait_years": average_wait_years,
-            "lives_saved_per_donor": 8,  # fixed medical constant — no DB source
+            # External medical estimate (not a JUMP platform metric). Returned
+            # with an explicit source so the frontend can attribute it.
+            "lives_saved_per_donor": 8,
+            "lives_saved_per_donor_source_en": "World Health Organization estimate",
+            "lives_saved_per_donor_source_ar": "تقدير منظمة الصحة العالمية",
             "registered_donors_jordan": DonorRegistration.objects.filter(
                 is_verified=True
             ).count(),
-            "transplants_performed_2024": Match.objects.filter(status="connected").count(),
+            "transplants_performed": Match.objects.filter(status="connected").count(),
             "hospitals_authorized": Hospital.objects.filter(
                 is_transplant_authorized=True
             ).count(),
@@ -355,7 +373,7 @@ def awareness(request):
             },
         ],
         "organs": [
-            {"key": "kidney", "en": "Kidney", "ar": "كلية", "can_live_donor": True, "waitlist_pct": 68},
-            {"key": "liver",  "en": "Liver",  "ar": "كبد",  "can_live_donor": True, "waitlist_pct": 16},
+            {"key": "kidney", "en": "Kidney", "ar": "كلية", "can_live_donor": True, "waitlist_pct": waitlist_pct("kidney")},
+            {"key": "liver",  "en": "Liver",  "ar": "كبد",  "can_live_donor": True, "waitlist_pct": waitlist_pct("liver")},
         ],
     })
