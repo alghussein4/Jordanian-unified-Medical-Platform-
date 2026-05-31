@@ -10,6 +10,7 @@ import Signup from "./pages/public/Signup.jsx";
 import Card from "./pages/public/Card.jsx";
 import Faq from "./pages/public/Faq.jsx";
 import Awareness from "./pages/public/Awareness.jsx";
+import ActivateAccount from "./pages/public/ActivateAccount.jsx";
 
 import Dashboard from "./pages/hospital/Dashboard.jsx";
 import Patients from "./pages/hospital/Patients.jsx";
@@ -57,6 +58,7 @@ export default function App() {
         <Route path="/register" element={<Register />} />
         <Route path="/faq" element={<Faq />} />
         <Route path="/awareness" element={<Awareness />} />
+        <Route path="/activate/:uidb64/:token" element={<ActivateAccount />} />
       </Route>
 
       <Route path="/app" element={<AppLayout />}>

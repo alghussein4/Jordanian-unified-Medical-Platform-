@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from .admin_views import UserAdminViewSet
 from .views import (
+    ActivateAccountView,
     HospitalListView,
     LoginView,
     MeView,
@@ -22,6 +23,7 @@ urlpatterns = [
     path("auth/register/", RegisterView.as_view(), name="auth-register"),
     path("auth/signup", SignupView.as_view(), name="auth-signup"),
     path("auth/signup/", SignupView.as_view(), name="auth-signup-slash"),
+    path("auth/activate/<uidb64>/<token>", ActivateAccountView.as_view(), name="auth-activate"),
     path("me", MeView.as_view(), name="me"),
     path("hospitals", HospitalListView.as_view(), name="hospital-list"),
     path(

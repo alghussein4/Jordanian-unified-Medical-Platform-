@@ -94,18 +94,18 @@ class SignupSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         raw_password = validated_data.pop("password", "") or _generate_password()
         user = User(**validated_data)
-        # Self-registered hospital-staff accounts must be approved/activated by
-        # an administrator before they can authenticate — otherwise anyone could
-        # anonymously provision an active clinical account at any hospital and
-        # read hospital-scoped patient data. Patient accounts activate normally.
-        if user.role in HOSPITAL_STAFF_ROLES:
-            user.is_active = False
+        # All self-registered accounts start inactive. Patient accounts require
+        # email verification (activation link) before they can authenticate.
+        # Hospital-staff accounts additionally require administrator approval
+        # after email verification. Neither path allows immediate login, which
+        # prevents an attacker from squatting on an arbitrary email address and
+        # authenticating as that identity without proving mailbox ownership.
+        user.is_active = False
         user.set_password(raw_password)
         user.save()
-        # Expose the effective password to the view so it can be emailed.
-        self._raw_password = raw_password
-        # Flag for the view so it can tailor the response / messaging.
-        self._pending_activation = not user.is_active
+        # Flag for the view so it knows to distinguish patient (email-verify)
+        # from staff (email-verify + admin approval) messaging.
+        self._needs_staff_approval = user.role in HOSPITAL_STAFF_ROLES
         return user
 
 

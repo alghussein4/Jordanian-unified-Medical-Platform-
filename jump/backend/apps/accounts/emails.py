@@ -48,45 +48,38 @@ def _wrap(title: str, inner_html: str) -> str:
 </html>"""
 
 
-def send_credentials_email(*, to_email: str, full_name: str, username: str,
-                           login_email: str, password: str, role: str) -> bool:
-    """Email new-account login credentials to the registrant.
+def send_verification_email(*, to_email: str, full_name: str,
+                            activation_url: str) -> bool:
+    """Email a one-time account-activation link to the registrant.
 
-    Returns True if handed to the backend without error, False otherwise.
+    No credentials are included — the link proves mailbox ownership and
+    activates the account. Returns True if handed to the backend without error.
     """
-    login_url = settings.FRONTEND_BASE_URL.rstrip("/") + "/"
-    subject = "Your JUMP account is ready"
+    subject = "Verify your email address — JUMP"
     text = (
         f"Dear {full_name},\n\n"
-        "Your JUMP account has been created.\n\n"
-        f"  Username:  {username}\n"
-        f"  Login email: {login_email}\n"
-        f"  Temporary password: {password}\n"
-        f"  Role: {role}\n\n"
-        f"Sign in here: {login_url}\n\n"
-        "For your security, please sign in and change your password.\n"
+        "Thank you for registering with JUMP. Please verify your email address "
+        "by clicking the link below to activate your account:\n\n"
+        f"  {activation_url}\n\n"
+        "This link expires in 72 hours. If you did not register, you can ignore "
+        "this message.\n"
     )
     inner = f"""\
       <p style="color:#c3cee3;font-size:14px;line-height:1.6;">Dear {escape(full_name)},</p>
       <p style="color:#c3cee3;font-size:14px;line-height:1.6;">
-        Your JUMP account has been created. Use the credentials below to sign in.
+        Thank you for registering with JUMP. Click the button below to verify
+        your email address and activate your account.
       </p>
-      <table role="presentation" cellpadding="0" cellspacing="0"
-             style="margin:18px 0;width:100%;background:#0b1220;border:1px solid #1f2c47;border-radius:12px;">
-        <tr><td style="padding:14px 18px;color:#8aa0c6;font-size:12px;">Username</td>
-            <td style="padding:14px 18px;color:#eaf1ff;font-size:14px;font-weight:bold;">{escape(username)}</td></tr>
-        <tr><td style="padding:14px 18px;color:#8aa0c6;font-size:12px;border-top:1px solid #1f2c47;">Login email</td>
-            <td style="padding:14px 18px;color:#eaf1ff;font-size:14px;border-top:1px solid #1f2c47;">{escape(login_email)}</td></tr>
-        <tr><td style="padding:14px 18px;color:#8aa0c6;font-size:12px;border-top:1px solid #1f2c47;">Temporary password</td>
-            <td style="padding:14px 18px;color:#eaf1ff;font-size:14px;border-top:1px solid #1f2c47;font-family:monospace;">{escape(password)}</td></tr>
-        <tr><td style="padding:14px 18px;color:#8aa0c6;font-size:12px;border-top:1px solid #1f2c47;">Role</td>
-            <td style="padding:14px 18px;color:#eaf1ff;font-size:14px;border-top:1px solid #1f2c47;">{escape(role)}</td></tr>
-      </table>
-      <a href="{escape(login_url)}"
-         style="display:inline-block;background:#0e7c5a;color:#ffffff;text-decoration:none;
-                padding:12px 22px;border-radius:10px;font-size:14px;font-weight:bold;">Sign in to JUMP</a>
-      <p style="color:#6b7a99;font-size:12px;line-height:1.6;margin-top:18px;">
-        For your security, please sign in and change your password.
+      <p style="margin:24px 0;">
+        <a href="{escape(activation_url)}"
+           style="display:inline-block;background:#0e7c5a;color:#ffffff;text-decoration:none;
+                  padding:12px 22px;border-radius:10px;font-size:14px;font-weight:bold;">
+          Verify email address
+        </a>
+      </p>
+      <p style="color:#6b7a99;font-size:12px;line-height:1.6;">
+        This link expires in 72 hours. If you did not register for a JUMP account,
+        you can safely ignore this message.
       </p>
     """
     return _send(subject, text, _wrap(subject, inner), [to_email])

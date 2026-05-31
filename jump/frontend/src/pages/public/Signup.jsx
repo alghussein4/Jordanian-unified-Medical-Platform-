@@ -97,7 +97,7 @@ export default function Signup() {
     <div className="max-w-xl mx-auto px-5 py-10 md:py-14">
       <h1 className="display text-3xl font-bold">Create your account</h1>
       <p className="text-muted mt-2">
-        Register for access to the JUMP platform. Your login credentials will be emailed to you.
+        Register for access to the JUMP platform. A verification link will be sent to your email address to activate your account.
       </p>
 
       <Card className="mt-7">
