@@ -502,3 +502,47 @@ class PatientCannotSeeCriticalAlertNotesTest(TestCase):
         kinds = {n["kind"] for n in resp.data}
         self.assertIn("critical_alert", kinds)
         self.assertIn("general", kinds)
+
+
+# ─── clinical note length limit drift guard ────────────────────────────────────
+
+class ClinicalNoteLimitSyncTest(TestCase):
+    """The frontend mirrors CLINICAL_NOTE_BODY_MAX_LENGTH from the serializer.
+
+    This test fails the build whenever the two constants drift apart, so the
+    editor's character counter can never silently disagree with the API limit.
+    """
+
+    def test_frontend_constant_matches_backend(self):
+        import re
+        from pathlib import Path
+
+        from apps.patients.serializers import CLINICAL_NOTE_BODY_MAX_LENGTH
+
+        # tests.py → patients → apps → backend → jump (repo root)
+        repo_root = Path(__file__).resolve().parents[3]
+        validate_js = repo_root / "frontend" / "src" / "lib" / "validate.js"
+        self.assertTrue(
+            validate_js.exists(),
+            f"Could not find frontend validator at {validate_js}",
+        )
+
+        source = validate_js.read_text(encoding="utf-8")
+        match = re.search(
+            r"CLINICAL_NOTE_BODY_MAX_LENGTH\s*=\s*([0-9_]+)",
+            source,
+        )
+        self.assertIsNotNone(
+            match,
+            "CLINICAL_NOTE_BODY_MAX_LENGTH not found in frontend validate.js",
+        )
+
+        frontend_value = int(match.group(1).replace("_", ""))
+        self.assertEqual(
+            frontend_value,
+            CLINICAL_NOTE_BODY_MAX_LENGTH,
+            "Clinical-note length limit is out of sync: "
+            f"frontend validate.js = {frontend_value}, "
+            f"backend serializer = {CLINICAL_NOTE_BODY_MAX_LENGTH}. "
+            "Update both to the same value.",
+        )
