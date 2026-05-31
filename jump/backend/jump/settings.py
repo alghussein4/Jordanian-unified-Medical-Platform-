@@ -70,6 +70,34 @@ CSRF_TRUSTED_ORIGINS = [
     ).split(",") if o.strip()
 ]
 
+# Railway support: when deployed on Railway, auto-trust the platform-assigned
+# public domain and the internal healthcheck host so deploys work without
+# hand-maintaining DJANGO_ALLOWED_HOSTS. This is additive and scoped (never a
+# wildcard), so production host validation stays strict everywhere else.
+_ON_RAILWAY = any(
+    os.environ.get(k)
+    for k in (
+        "RAILWAY_PUBLIC_DOMAIN",
+        "RAILWAY_ENVIRONMENT",
+        "RAILWAY_ENVIRONMENT_NAME",
+        "RAILWAY_PROJECT_ID",
+        "RAILWAY_SERVICE_ID",
+    )
+)
+if _ON_RAILWAY:
+    _railway_public_domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "").strip()
+    if _railway_public_domain:
+        if _railway_public_domain not in ALLOWED_HOSTS:
+            ALLOWED_HOSTS.append(_railway_public_domain)
+        _railway_origin = f"https://{_railway_public_domain}"
+        if _railway_origin not in CSRF_TRUSTED_ORIGINS:
+            CSRF_TRUSTED_ORIGINS.append(_railway_origin)
+    # Railway's load balancer probes the deploy with this Host header; it must
+    # be allowed or every healthcheck returns HTTP 400 and the deploy is marked
+    # unhealthy and rolled back.
+    if "healthcheck.railway.app" not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append("healthcheck.railway.app")
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
