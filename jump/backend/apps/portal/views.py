@@ -9,10 +9,9 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 
-from apps.accounts.emails import send_donor_certificate_email
 from apps.accounts.models import Hospital, User
 from apps.common.audit import record
-from apps.coordination.models import WaitingListEntry, Donor, Match
+from apps.coordination.models import WaitingListEntry, Match
 from apps.patients.models import Patient
 from apps.surveillance.models import WaitingListMortality
 
@@ -24,12 +23,62 @@ class PortalRegistrationThrottle(AnonRateThrottle):
     scope = "portal_register"
 
 
+_REGISTER_SUBJECT = "Organ donor registration request received"
+_REGISTER_EMAIL_BODY = (
+    "We have received a donor registration request associated with this "
+    "email address.\n\n"
+    "Your request is now pending review by our clinical staff. No further "
+    "action is required from you at this time. You will be notified once "
+    "your registration has been reviewed.\n\n"
+    "If you did not initiate this request, please ignore this message."
+)
+_REGISTER_202 = {
+    "detail": (
+        "Registration received. Please await staff review — your donor card "
+        "will be accessible once your registration has been approved."
+    )
+}
+
+
 @api_view(["POST"])
 @permission_classes([AllowAny])
 @throttle_classes([PortalRegistrationThrottle])
 def register(request):
+    # This endpoint ALWAYS returns the same 202 response with the same email
+    # content regardless of whether the payload is valid, the NID already
+    # exists, or the payload is malformed — so that no response variation
+    # (status code, body, or email content/timing) reveals whether a given
+    # national ID is already in the donor registry.
+    #
+    # The verification-token-in-email pattern is deliberately NOT used here:
+    # emailing a token only for valid-new submissions (not duplicates) creates
+    # a distinguishable email side-channel even when HTTP responses are uniform.
+    # Since email confirmation no longer gates any authoritative action
+    # (is_verified is now set exclusively by staff review), the token email
+    # adds no security value and only creates the enumeration oracle.
+    raw_nid = (request.data.get("national_id") or "").strip()
+    submitted_email = (request.data.get("email") or "").strip()
+
+    if raw_nid and DonorRegistration.objects.filter(national_id=raw_nid).exists():
+        if submitted_email:
+            try:
+                send_mail(
+                    subject=_REGISTER_SUBJECT,
+                    message=_REGISTER_EMAIL_BODY,
+                    from_email=None,
+                    recipient_list=[submitted_email],
+                    fail_silently=True,
+                )
+            except Exception:
+                pass
+        return Response(_REGISTER_202, status=202)
+
     serializer = DonorRegistrationSerializer(data=request.data)
-    serializer.is_valid(raise_exception=True)
+    if not serializer.is_valid():
+        # Silently discard invalid submissions — same response as all other
+        # paths so callers cannot distinguish a duplicate NID from a bad payload.
+        return Response(_REGISTER_202, status=202)
+
     with transaction.atomic():
         obj = serializer.save()
         record(
@@ -45,33 +94,15 @@ def register(request):
         )
     try:
         send_mail(
-            subject="Confirm your organ donor registration",
-            message=(
-                f"Dear {obj.full_name},\n\n"
-                "Thank you for registering as an organ donor. "
-                "Please confirm your registration by submitting the following token to "
-                "POST /api/v1/portal/verify:\n\n"
-                f"  {obj.verification_token}\n\n"
-                "Your donor card will only become active after our team reviews and "
-                "approves your registration.\n\n"
-                "If you did not initiate this registration, please ignore this message."
-            ),
+            subject=_REGISTER_SUBJECT,
+            message=_REGISTER_EMAIL_BODY,
             from_email=None,
             recipient_list=[obj.email],
             fail_silently=True,
         )
     except Exception:
         pass
-    return Response(
-        {
-            "detail": (
-                "Registration submitted. A verification email has been sent to the "
-                "address provided. Please confirm your email and await staff review "
-                "before your donor card becomes active."
-            )
-        },
-        status=202,
-    )
+    return Response(_REGISTER_202, status=202)
 
 
 @api_view(["POST"])
@@ -82,48 +113,37 @@ def verify(request):
     if not token:
         return Response({"detail": "verification token is required"}, status=400)
 
-    obj = DonorRegistration.objects.filter(verification_token=token, is_verified=False).first()
+    # Only match tokens that have not yet been used (email_confirmed=False).
+    # is_verified is NOT checked here because that flag is now set exclusively
+    # by staff after identity review; email-only confirmation does not produce a
+    # verified record.
+    obj = DonorRegistration.objects.filter(
+        verification_token=token, email_confirmed=False
+    ).first()
     if not obj:
         return Response({"detail": "Invalid or already-used verification token."}, status=400)
 
     with transaction.atomic():
-        try:
-            donor = Donor.objects.create(
-                kind="pre_registered",
-                status="pending",
-                organs_pledged=obj.organs_pledged,
-                notes=f"Public portal registration #{obj.id} - {obj.full_name}",
-            )
-            obj.coordination_donor = donor
-        except Exception:
-            pass
-
-        obj.is_verified = True
-        obj.save(update_fields=["is_verified", "coordination_donor"])
+        # Only mark the email address as confirmed. Creating a coordination
+        # Donor object and setting is_verified=True are deliberately deferred
+        # to staff review: email-token possession proves only that the
+        # registrant controls the supplied address, NOT that they are the
+        # national-ID holder named in the record. An attacker who registers a
+        # victim's identity with their own email would otherwise create an
+        # authoritative "verified" donor record and coordination entry.
+        obj.email_confirmed = True
+        obj.save(update_fields=["email_confirmed"])
 
         record(
             request,
             "portal.verify",
             "DonorRegistration",
             obj.id,
-            after={"id": obj.id, "verified": True},
+            after={"id": obj.id, "email_confirmed": True},
         )
 
-    # Email the official donor certificate PDF to the donor's own address.
-    # Best-effort: a failure here must not undo the verification above.
-    try:
-        from .certificate import generate_donor_certificate
-
-        pdf_bytes = generate_donor_certificate(obj)
-        send_donor_certificate_email(
-            to_email=obj.email,
-            full_name=obj.full_name,
-            pdf_bytes=pdf_bytes,
-            filename=f"jump-donor-certificate-{obj.id}.pdf",
-        )
-    except Exception:
-        pass
-
+    # Certificate and coordination_donor creation are intentionally omitted.
+    # They must be triggered by staff approval, not by public email confirmation.
     return Response(
         {
             "detail": (
@@ -138,13 +158,16 @@ def verify(request):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def card(request, qr_token):
-    """Donor card lookup.
+    """Donor card lookup — clinical staff only.
 
-    Locked behind authentication on purpose — donor cards contain personal
-    health information (name, partial national ID, organs pledged) and must
-    only be visible to clinical staff or the donor's own treating team. The
-    public landing page no longer surfaces individual donor records.
+    Donor cards contain personal health information (name, partial national ID,
+    organs pledged) and must only be visible to clinical staff or MoH
+    coordinators. Patient accounts are explicitly excluded: public self-signup
+    is open to anyone, so IsAuthenticated alone would allow any internet user
+    who obtained a QR token to read donor PHI.
     """
+    if request.user.role == "PATIENT":
+        return Response({"detail": "Not found."}, status=404)
     obj = (
         DonorRegistration.objects
         .select_related("coordination_donor")

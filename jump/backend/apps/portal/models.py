@@ -28,6 +28,7 @@ class DonorRegistration(models.Model):
     qr_token = models.CharField(max_length=32, unique=True, default=_gen_token)
     family_notified = models.BooleanField(default=False)
     family_email = models.EmailField(blank=True, default="")
+    email_confirmed = models.BooleanField(default=False)
     is_verified = models.BooleanField(default=False)
     verification_token = models.CharField(
         max_length=64, unique=True, default=_gen_verification_token
