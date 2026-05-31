@@ -68,7 +68,22 @@ _SYSTEM_PROMPT = (
 )
 
 
+def _require_phi_processing_enabled():
+    """Raise VisionUnavailable if the operator has not explicitly opted in to
+    sending patient images to an external AI service.
+
+    Set RECORDS_AI_PHI_PROCESSING_ENABLED=true in the environment to enable.
+    """
+    if os.environ.get("RECORDS_AI_PHI_PROCESSING_ENABLED", "").strip().lower() != "true":
+        raise VisionUnavailable(
+            "External AI processing of patient data is disabled. "
+            "Set RECORDS_AI_PHI_PROCESSING_ENABLED=true to enable after "
+            "confirming a data-processing agreement with the AI vendor."
+        )
+
+
 def _client():
+    _require_phi_processing_enabled()
     base_url = os.environ.get("AI_INTEGRATIONS_ANTHROPIC_BASE_URL")
     api_key  = os.environ.get("AI_INTEGRATIONS_ANTHROPIC_API_KEY")
     if not base_url or not api_key:

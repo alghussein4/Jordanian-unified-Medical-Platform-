@@ -7,8 +7,8 @@ structured response in a single round-trip (the demo would otherwise need
 polling, which round 2 explicitly defers).
 
 The pipeline:
-    1. Mock OCR each uploaded ``Document`` into plain text
-       (round 3 = Google Cloud Vision).
+    1. OCR each uploaded ``Document`` into plain text using Tesseract
+       (round 3 = Google Cloud Vision for higher fidelity).
     2. Concatenate all text and ask Anthropic Claude to extract structured
        clinical data per the spec schema.
     3. Persist demographics → ``Patient``, diagnoses/meds/surgeries/imaging
@@ -16,8 +16,8 @@ The pipeline:
     4. Notify the triggering doctor via the notifications system.
     5. Return the raw structured JSON + alerts to the caller.
 
-If Anthropic is unavailable or returns garbage, we fall back to a fully
-canned ``_MOCK_STRUCTURED`` payload so the demo always produces output.
+If Anthropic is unavailable the pipeline raises RuntimeError so the view
+can return a 503 — fabricated clinical data is never persisted as a fallback.
 """
 
 from __future__ import annotations
@@ -80,38 +80,6 @@ Rules:
 """
 
 
-# Round-3 hook: replace this with a real OCR provider.
-def _mock_ocr_text(filename, _file_bytes):
-    """Return canned but plausible plain text representing the document."""
-    name = (filename or "untitled").lower()
-    if any(k in name for k in ("lab", "blood", "cbc", "panel")):
-        return f"""LABORATORY REPORT — {filename}
-Patient: Yousef Al-Khatib   National ID: 9871234567   DOB: 1981-03-14   Sex: M   Blood: O+
-Hemoglobin: 12.4 g/dL   Creatinine: 1.7 mg/dL (HIGH)   ALT: 28 IU/L
-Bilirubin: 0.8 mg/dL   Sodium: 138 mEq/L
-Hepatitis C antibody: REACTIVE
-"""
-    if any(k in name for k in ("scan", "ct", "mri", "xray", "x-ray", "imaging", "us")):
-        return f"""RADIOLOGY REPORT — {filename}
-Patient: Yousef Al-Khatib   National ID: 9871234567
-Modality: CT   Region: Brain
-Findings: Acute pontine haemorrhage. Diffuse cerebral oedema. No midline shift.
-Impression: Findings consistent with brainstem haemorrhage; brain death criteria pending.
-"""
-    if any(k in name for k in ("rx", "prescription", "med")):
-        return f"""PRESCRIPTION — {filename}
-Patient: Yousef Al-Khatib   National ID: 9871234567
-1) Amlodipine 5 mg PO once daily — for hypertension
-2) Metformin 500 mg PO twice daily — for type 2 diabetes
-3) Tacrolimus 1 mg PO twice daily — post-transplant immunosuppression
-Allergies: Penicillin
-"""
-    return f"""CLINICAL NOTE — {filename}
-Patient: Yousef Al-Khatib   National ID: 9871234567   DOB: 1981-03-14   Sex: M   Blood: O+
-Active diagnoses: Hypertension, Type 2 diabetes mellitus, Hepatitis C.
-Surgical history: Cholecystectomy (2019).
-Plan: Continue current regimen.
-"""
 
 
 def _extract_json(text):
@@ -128,55 +96,28 @@ def _extract_json(text):
         return json.loads(m.group(0))
 
 
-# Mirrors the mock OCR text so the demo is internally consistent.
-_MOCK_STRUCTURED = {
-    "demographics": {
-        "full_name": "Yousef Al-Khatib", "national_id": "9871234567",
-        "dob": "1981-03-14", "blood_type": "O+", "sex": "M",
-    },
-    "diagnoses": [
-        {"title": "Hypertension", "date": None, "icd_hint": "I10"},
-        {"title": "Type 2 diabetes mellitus", "date": None, "icd_hint": "E11"},
-        {"title": "Hepatitis C", "date": None, "icd_hint": "B18.2"},
-        {"title": "Brainstem haemorrhage", "date": None, "icd_hint": "I61"},
-    ],
-    "medications": [
-        {"name": "Amlodipine", "dose": "5 mg", "frequency": "once daily"},
-        {"name": "Metformin", "dose": "500 mg", "frequency": "twice daily"},
-        {"name": "Tacrolimus", "dose": "1 mg", "frequency": "twice daily"},
-    ],
-    "allergies": ["Penicillin"],
-    "lab_results": [
-        {"test": "Hemoglobin", "value": "12.4", "unit": "g/dL", "date": None, "flag": "normal"},
-        {"test": "Creatinine", "value": "1.7", "unit": "mg/dL", "date": None, "flag": "high"},
-        {"test": "ALT", "value": "28", "unit": "IU/L", "date": None, "flag": "normal"},
-        {"test": "Bilirubin", "value": "0.8", "unit": "mg/dL", "date": None, "flag": "normal"},
-        {"test": "Hepatitis C Ab", "value": "Reactive", "unit": "", "date": None, "flag": "critical"},
-    ],
-    "imaging_findings": [
-        {"modality": "CT", "body_region": "Brain",
-         "finding": "Acute pontine haemorrhage; diffuse cerebral oedema.", "date": None},
-    ],
-    "surgeries": [
-        {"procedure": "Cholecystectomy", "date": "2019-01-01"},
-    ],
-    "medical_alerts": [
-        {"category": "transplant_risk", "severity": "critical",
-         "description": "Hepatitis C reactive — affects organ viability assessment."},
-        {"category": "transplant_risk", "severity": "warning",
-         "description": "Type 2 diabetes — donor risk factor for kidney/pancreas."},
-        {"category": "drug_interaction", "severity": "warning",
-         "description": "Patient on tacrolimus — review immunosuppression history."},
-        {"category": "critical_value", "severity": "warning",
-         "description": "Creatinine 1.7 mg/dL above normal — renal function compromised."},
-        {"category": "allergy", "severity": "info",
-         "description": "Penicillin allergy on record."},
-    ],
-}
+
+
+def _require_phi_processing_enabled():
+    """Raise RuntimeError if the operator has not explicitly opted in to
+    sending patient data to external AI services.
+
+    Set RECORDS_AI_PHI_PROCESSING_ENABLED=true in the environment to enable.
+    This guard exists so external PHI transmission cannot happen accidentally
+    on a new deployment — an administrator must make an informed, explicit
+    decision to enable it.
+    """
+    if os.environ.get("RECORDS_AI_PHI_PROCESSING_ENABLED", "").strip().lower() != "true":
+        raise RuntimeError(
+            "External AI processing of patient data is disabled. "
+            "Set RECORDS_AI_PHI_PROCESSING_ENABLED=true to enable after "
+            "confirming a data-processing agreement with the AI vendor."
+        )
 
 
 def _call_anthropic(combined_text):
     """Call Claude via the configured AI gateway. Raises on any failure."""
+    _require_phi_processing_enabled()
     base_url = os.environ.get("AI_INTEGRATIONS_ANTHROPIC_BASE_URL")
     api_key = os.environ.get("AI_INTEGRATIONS_ANTHROPIC_API_KEY")
     if not base_url or not api_key:
@@ -313,28 +254,50 @@ def generate_patient_file(patient_id, document_ids, user_id=None):
     docs = list(Document.objects.filter(id__in=document_ids))
     user = User.objects.filter(id=user_id).first() if user_id else None
 
-    # 1. mock OCR — concatenate the per-document text.
+    # 1. OCR — extract real text from each uploaded document.
+    from apps.records.services.ocr import extract_text as _ocr_extract
     combined = []
     for d in docs:
-        fname = (d.file.name if d.file else "") or ""
+        if not d.file:
+            continue
         try:
-            file_bytes = d.file.read() if d.file else b""
-        except Exception:
-            file_bytes = b""
-        finally:
-            try:
-                d.file.seek(0)
-            except Exception:
-                pass
-        combined.append(_mock_ocr_text(fname, file_bytes))
-    combined_text = "\n\n---\n\n".join(combined) or "(no documents provided)"
+            file_path = d.file.path
+            text = _ocr_extract(file_path)
+            if text.strip():
+                combined.append(text)
+            else:
+                logger.info("OCR returned no text for doc %s (%s)", d.id, d.file.name)
+        except Exception as e:
+            logger.warning("Could not read file for doc %s: %s", d.id, e)
+    combined_text = "\n\n---\n\n".join(combined)
 
-    # 2. extract — Claude first, mock as graceful fallback.
+    # Fail closed: refuse to proceed if no real text was extracted.
+    # Calling the AI model on blank input would risk persisting hallucinated
+    # clinical data derived from the model's priors, not the actual documents.
+    _MIN_MEANINGFUL_CHARS = 50
+    if len(combined_text.strip()) < _MIN_MEANINGFUL_CHARS:
+        logger.warning(
+            "generate_patient_file: OCR yielded no usable text for patient=%s "
+            "(extracted %d chars across %d docs). Aborting.",
+            patient_id, len(combined_text.strip()), len(docs),
+        )
+        raise ValueError(
+            "No readable text could be extracted from the uploaded documents. "
+            "Please ensure the files are legible PDFs or images and re-upload."
+        )
+
+    # 2. extract — Claude only. Fail closed: never persist fabricated data.
     try:
         structured = _call_anthropic(combined_text)
+    except ValueError:
+        raise  # bubble up client-error as-is
     except Exception as e:
-        logger.warning("Anthropic unavailable for patient-file generation: %s. Using mock.", e)
-        structured = _MOCK_STRUCTURED
+        logger.error(
+            "Anthropic unavailable for patient-file generation (patient=%s): %s. "
+            "Aborting to prevent fabricated clinical data from being persisted.",
+            patient_id, e,
+        )
+        raise RuntimeError(f"AI extraction service unavailable: {e}") from e
 
     # 3. persist (lab fields hang off the first lab/prescription document).
     source_doc = next(

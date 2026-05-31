@@ -80,29 +80,52 @@ Doctor's question: {question}
 Answer (JSON only):"""
 
     # 4. Call BioMistral via HuggingFace Inference API.
-    hf_token = os.environ.get("HF_TOKEN", "")
-    try:
-        from huggingface_hub import InferenceClient
-        client = InferenceClient(model=HF_MODEL, token=hf_token if hf_token else None)
-        response_text = client.text_generation(
-            prompt,
-            max_new_tokens=512,
-            temperature=0.1,
-            do_sample=False,
-            stop_sequences=["\n\n", "```"],
+    # Two explicit opt-ins are required before patient data is sent externally:
+    #   (a) RECORDS_AI_PHI_PROCESSING_ENABLED=true — administrator confirms a
+    #       data-processing agreement covers this transfer.
+    #   (b) HF_TOKEN — authenticates to HuggingFace; prevents anonymous calls.
+    phi_enabled = (
+        os.environ.get("RECORDS_AI_PHI_PROCESSING_ENABLED", "").strip().lower() == "true"
+    )
+    hf_token = os.environ.get("HF_TOKEN", "").strip()
+    if not phi_enabled:
+        logger.warning(
+            "RECORDS_AI_PHI_PROCESSING_ENABLED is not set — skipping external "
+            "BioMistral call to avoid sending patient data without operator consent."
         )
-        response_text = response_text.strip()
-        m = re.search(r"\{.*\}", response_text, re.DOTALL)
-        if m:
-            parsed = json.loads(m.group(0))
-            return {
-                "answer": parsed.get("answer", response_text),
-                "citations": parsed.get("citations", []),
-                "model_used": HF_MODEL,
-                "chunks_retrieved": len(chunk_list),
-            }
-    except Exception as e:
-        logger.warning("BioMistral unavailable: %s — using fallback", e)
+    elif not hf_token:
+        logger.warning(
+            "HF_TOKEN not configured — skipping external BioMistral call to avoid "
+            "sending patient data to a third-party service without authentication."
+        )
+    else:
+        logger.info(
+            "Sending patient report excerpts to external inference service (%s). "
+            "Ensure a data-processing agreement covers this transfer.",
+            HF_MODEL,
+        )
+        try:
+            from huggingface_hub import InferenceClient
+            client = InferenceClient(model=HF_MODEL, token=hf_token)
+            response_text = client.text_generation(
+                prompt,
+                max_new_tokens=512,
+                temperature=0.1,
+                do_sample=False,
+                stop_sequences=["\n\n", "```"],
+            )
+            response_text = response_text.strip()
+            m = re.search(r"\{.*\}", response_text, re.DOTALL)
+            if m:
+                parsed = json.loads(m.group(0))
+                return {
+                    "answer": parsed.get("answer", response_text),
+                    "citations": parsed.get("citations", []),
+                    "model_used": HF_MODEL,
+                    "chunks_retrieved": len(chunk_list),
+                }
+        except Exception as e:
+            logger.warning("BioMistral unavailable: %s — using fallback", e)
 
     # 5. Graceful fallback: return the top chunk text directly.
     fallback_answer = (

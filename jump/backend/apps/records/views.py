@@ -3,10 +3,11 @@ import logging
 import time
 from django.utils import timezone
 from rest_framework import viewsets
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 
 from apps.notifications import notify
 from apps.patients.models import Patient
@@ -112,6 +113,14 @@ MOCK_VIABILITY = [
 ]
 
 
+class DocumentUploadThrottle(ScopedRateThrottle):
+    scope = "document_upload"
+
+
+class PatientFileGenerateThrottle(ScopedRateThrottle):
+    scope = "patient_file_generate"
+
+
 class IsMohOrHospitalStaff(IsAuthenticated):
     """MOH or any hospital staff role.
 
@@ -141,6 +150,11 @@ def _scoped_patient(user, patient_id):
 class DocumentViewSet(viewsets.ModelViewSet):
     serializer_class = DocumentSerializer
     permission_classes = [IsMohOrHospitalStaff]
+
+    def get_throttles(self):
+        if self.action == "create":
+            return [DocumentUploadThrottle()]
+        return super().get_throttles()
 
     def get_queryset(self):
         user = self.request.user
@@ -199,26 +213,24 @@ class DocumentViewSet(viewsets.ModelViewSet):
         # findings. Text-bearing documents (lab reports, prescriptions, dictated
         # radiology reports) get the OCR field extraction.
         if kind == "imaging":
-            findings = []
-            try:
-                ai_findings, ai_meta = analyse_image(file_bytes, content_type, filename)
-                findings = ai_findings
-                logger.info(
-                    "Vision AI: %s findings (modality=%s, region=%s, model=%s) for %s",
-                    len(findings), ai_meta.get("modality"), ai_meta.get("body_region"),
-                    ai_meta.get("model"), filename,
-                )
-            except VisionUnavailable as e:
-                logger.warning("Vision AI unavailable, falling back to scenario picker: %s", e)
-                # Slight delay so the UI's "processing" spinner doesn't flash.
-                time.sleep(1)
-                _, findings = _pick_imaging_scenario(filename, file_bytes)
-
-            for title, description, severity, confidence in findings:
-                ImagingFinding.objects.create(
-                    document=doc, title=title, description=description,
-                    severity=severity, confidence=confidence,
-                )
+            if file_bytes:
+                try:
+                    ai_findings, ai_meta = analyse_image(file_bytes, content_type, filename)
+                    logger.info(
+                        "Vision AI: %s findings (modality=%s, region=%s, model=%s) for %s",
+                        len(ai_findings), ai_meta.get("modality"), ai_meta.get("body_region"),
+                        ai_meta.get("model"), filename,
+                    )
+                    for title, description, severity, confidence in ai_findings:
+                        ImagingFinding.objects.create(
+                            document=doc, title=title, description=description,
+                            severity=severity, confidence=confidence,
+                        )
+                except VisionUnavailable as e:
+                    logger.warning(
+                        "Vision AI unavailable for doc %s; no findings persisted: %s",
+                        doc.id, e,
+                    )
         else:
             # OCR + RAG branch: when the upload is a kidney/liver ultrasound
             # *report*, run Tesseract OCR + regex extraction + embeddings so
@@ -286,21 +298,14 @@ class DocumentViewSet(viewsets.ModelViewSet):
                             "Embedding failed for doc %s: %s", doc.id, embed_err
                         )
             else:
-                # Existing mock path for non-ultrasound text documents (lab
-                # reports, prescriptions, non-kidney/liver radiology).
-                time.sleep(1)
-                for k, v, c in MOCK_FIELDS:
-                    ExtractedField.objects.create(
-                        document=doc, field_key=k, field_value=v, confidence=c,
-                    )
-                if kind == "radiology_report":
-                    # Dictated radiology narrative: keep the brain-scenario
-                    # imaging findings the donor-prep flow expects.
-                    for title, description, severity, confidence in IMAGING_SCENARIOS[1][2]:
-                        ImagingFinding.objects.create(
-                            document=doc, title=title, description=description,
-                            severity=severity, confidence=confidence,
-                        )
+                # Non-ultrasound text documents (lab reports, prescriptions,
+                # non-kidney/liver radiology) have no automated extraction path
+                # in this revision. The document is stored and marked processed;
+                # no fabricated clinical data is written.
+                logger.info(
+                    "Doc %s (kind=%s) stored without field extraction (no real OCR/AI path configured).",
+                    doc.id, kind,
+                )
 
         doc.status = "processed"
         doc.ocr_completed_at = timezone.now()
@@ -410,6 +415,7 @@ def generate_viability(request):
 
 @api_view(["POST"])
 @permission_classes([IsMohOrHospitalStaff])
+@throttle_classes([PatientFileGenerateThrottle])
 def generate_patient_file_view(request):
     """POST /api/v1/records/patient-file/generate/
 
@@ -460,11 +466,27 @@ def generate_patient_file_view(request):
 
     # Round 2: run synchronously so the caller receives the structured payload
     # in one round-trip. Round 3 will switch to .delay() + a polling endpoint.
-    payload = run_pipeline(
-        patient_id=patient.id,
-        document_ids=document_ids,
-        user_id=request.user.id if request.user.is_authenticated else None,
-    )
+    try:
+        payload = run_pipeline(
+            patient_id=patient.id,
+            document_ids=document_ids,
+            user_id=request.user.id if request.user.is_authenticated else None,
+        )
+    except ValueError as e:
+        Document.objects.filter(id__in=document_ids).update(
+            status="error", ocr_completed_at=timezone.now()
+        )
+        logger.warning("Patient-file pipeline: bad input: %s", e)
+        return Response({"detail": str(e)}, status=400)
+    except RuntimeError as e:
+        Document.objects.filter(id__in=document_ids).update(
+            status="error", ocr_completed_at=timezone.now()
+        )
+        logger.error("Patient-file pipeline failed: %s", e)
+        return Response(
+            {"detail": "AI extraction service is currently unavailable. Please try again later."},
+            status=503,
+        )
 
     # Mark the documents processed now that the pipeline is done.
     Document.objects.filter(id__in=document_ids).update(

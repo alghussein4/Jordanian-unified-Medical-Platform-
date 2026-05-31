@@ -229,6 +229,8 @@ REST_FRAMEWORK = {
         "token_refresh": "10/minute",
         "portal_register": "5/hour",
         "signup": "10/hour",
+        "document_upload": "10/minute",
+        "patient_file_generate": "5/minute",
     },
 }
 
