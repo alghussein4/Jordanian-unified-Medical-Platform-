@@ -193,6 +193,131 @@ jobs:
           print(f"All {len(dashboard_paths)} dashboard(s) passed lint.")
           PY
 
+  dashboard-uid-title-unique:
+    name: Dashboard uid and title are unique
+    runs-on: ubuntu-latest
+    env:
+      DASHBOARD_DIR: "jump/backend/ops/grafana"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Assert no two dashboards share a uid or title
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import collections
+          import json
+          import os
+          import pathlib
+          import sys
+
+          dashboard_dir = pathlib.Path(os.environ["DASHBOARD_DIR"])
+          # Same discovery + ordering as the parse job so the two lints
+          # agree on which files are in scope and the failure output is
+          # deterministic across runs.
+          dashboard_paths = sorted(dashboard_dir.glob("*.json"))
+
+          if not dashboard_paths:
+              # Mirror the parse job: an empty grafana/ directory is a
+              # failure, not a silent pass. (The parse job already says
+              # this too, but this job runs independently and must not
+              # green on an empty tree either.)
+              print(
+                  f"::error::No dashboards found under {dashboard_dir}/*.json. "
+                  "If dashboards were intentionally removed, also remove this "
+                  "workflow; otherwise this lint would silently pass forever.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          # Map each top-level uid / title to the files that claim it. A
+          # value claimed by more than one file is the import-slot
+          # collision this lint exists to catch: Grafana keys imports by
+          # uid (and warns / overwrites on a title clash), so two files
+          # sharing either one means importing both silently leaves only
+          # the last one imported.
+          uids = collections.defaultdict(list)
+          titles = collections.defaultdict(list)
+
+          parse_failures = []
+          for dashboard_path in dashboard_paths:
+              try:
+                  dashboard = json.loads(dashboard_path.read_text())
+              except json.JSONDecodeError as e:
+                  # The parse job is the canonical owner of JSON-validity
+                  # errors; flag it here too so this job does not crash on
+                  # a malformed file, but let both jobs fail the PR.
+                  print(f"::error file={dashboard_path}::Invalid JSON: {e}", file=sys.stderr)
+                  parse_failures.append(str(dashboard_path))
+                  continue
+
+              uid = dashboard.get("uid")
+              if uid is None or (isinstance(uid, str) and not uid.strip()):
+                  # A missing uid means Grafana assigns a random one on
+                  # import, which defeats version-controlling the
+                  # dashboard (the next import creates a duplicate rather
+                  # than updating in place). Require an explicit uid.
+                  print(
+                      f"::error file={dashboard_path}::Dashboard is missing a "
+                      "top-level `uid`. Set a stable, unique uid so imports "
+                      "update in place instead of creating duplicates.",
+                      file=sys.stderr,
+                  )
+                  parse_failures.append(str(dashboard_path))
+              else:
+                  uids[uid].append(str(dashboard_path))
+
+              title = dashboard.get("title")
+              if title is None or (isinstance(title, str) and not title.strip()):
+                  print(
+                      f"::error file={dashboard_path}::Dashboard is missing a "
+                      "top-level `title`. Set a unique title so it is "
+                      "distinguishable in the Grafana dashboard list.",
+                      file=sys.stderr,
+                  )
+                  parse_failures.append(str(dashboard_path))
+              else:
+                  titles[title].append(str(dashboard_path))
+
+          collisions = []
+          for uid, paths in sorted(uids.items()):
+              if len(paths) > 1:
+                  collisions.append(
+                      f"uid {uid!r} is claimed by {len(paths)} dashboards: "
+                      + ", ".join(sorted(paths))
+                  )
+          for title, paths in sorted(titles.items()):
+              if len(paths) > 1:
+                  collisions.append(
+                      f"title {title!r} is claimed by {len(paths)} dashboards: "
+                      + ", ".join(sorted(paths))
+                  )
+
+          if collisions:
+              print(
+                  "::error::Two or more dashboards claim the same Grafana "
+                  "import slot. Importing them both silently overwrites the "
+                  "first with the last — give each a distinct uid and title:",
+                  file=sys.stderr,
+              )
+              for c in collisions:
+                  print(f"::error::{c}", file=sys.stderr)
+              sys.exit(1)
+
+          if parse_failures:
+              sys.exit(1)
+
+          print(
+              f"All {len(dashboard_paths)} dashboard(s) have a unique uid and title."
+          )
+          PY
+
   dashboard-metric-names-exported:
     name: Panel metrics actually exported by backend
     runs-on: ubuntu-latest

@@ -56,6 +56,18 @@ counter they observe.
   `python3` step and then
   `promtool check rules /tmp/dashboard_synthetic_rules__<name>.yml`
   for the dashboard you are editing.
+  Alongside the per-dashboard PromQL lint, the same workflow runs a
+  `dashboard-uid-title-unique` job that compares every dashboard under
+  `grafana/*.json` against each other and fails the PR when two of
+  them share the same top-level `uid` or the same `title` (the error
+  names both offending files). This closes a gap the per-dashboard
+  parse leaves open: each dashboard parses fine in isolation, but
+  Grafana keys **Dashboards → Import** by `uid` (and clashes on a
+  duplicate `title`), so two files claiming the same import slot
+  silently overwrite each other — on-call loses a panel with no CI
+  signal. The job also requires each dashboard to carry an explicit,
+  non-empty `uid` and `title` so imports update in place instead of
+  creating duplicates.
   The same workflow also runs a second job,
   `dashboard-metric-names-exported`, that closes the parse-clean-but-
   "No data"-forever gap: a panel `expr` can parse fine yet reference
