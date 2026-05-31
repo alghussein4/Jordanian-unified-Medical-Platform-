@@ -631,6 +631,16 @@ independent of the canary and the routing-check entries on purpose):
   volume signal — at threshold=3 / cadence=15m, one post per ~45m of
   continued outage) and resets the streak on the first successful
   probe.
+- On the first successful probe after a streak that **had already
+  crossed the threshold**, posts a distinct **"Staging Alertmanager
+  dependency RECOVERED (was down for ~X minutes)"** message that closes
+  the loop on the earlier UNAVAILABLE post — so on-call does not have to
+  infer recovery from the absence of new failure posts across a shift
+  handover. The outage length is estimated as `streak × cadence`
+  (`STAGING_ALERTMANAGER_PROBE_CADENCE_SECONDS`, default 15m, which MUST
+  match the Beat schedule). A streak that never crossed the threshold (a
+  single transient blip that never posted) still recovers **silently** —
+  no recovery post, no on-call noise.
 - Bumps `staging_alertmanager_probe_webhook_failures_total` on
   drill-channel POST errors so the worst-case correlated outage
   (Alertmanager down AND drill webhook broken) still leaves a

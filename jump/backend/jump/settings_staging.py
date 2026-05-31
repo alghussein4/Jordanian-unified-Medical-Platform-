@@ -151,6 +151,17 @@ STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD = int(
     os.environ.get("STAGING_ALERTMANAGER_PROBE_FAILURE_THRESHOLD", "3")
 )
 
+# Probe cadence in seconds. MUST match the Beat schedule above
+# (``crontab(minute="*/15")`` → 900s). Only used to translate a failure
+# streak into the "was down for ~X" estimate on the recovery post the
+# probe sends on the first success after an outage — the escalation
+# logic itself never depends on it, so a stale value here only skews the
+# cosmetic duration text, never whether the probe posts. Kept in sync
+# with the schedule here so retuning the cadence updates both at once.
+STAGING_ALERTMANAGER_PROBE_CADENCE_SECONDS = int(
+    os.environ.get("STAGING_ALERTMANAGER_PROBE_CADENCE_SECONDS", str(15 * 60))
+)
+
 # Base URL of the staging Prometheus the canary queries to confirm the
 # `audit_record_failures_total` scrape target is healthy before (and
 # during) emission. If unset the pre/in-flight scrape check is skipped

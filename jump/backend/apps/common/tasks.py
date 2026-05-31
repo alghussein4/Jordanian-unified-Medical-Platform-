@@ -1174,6 +1174,50 @@ def _probe_failure_threshold() -> int:
     return max(1, value)
 
 
+# Default probe cadence in seconds. Must mirror the Beat schedule for
+# ``probe_staging_alertmanager`` in ``jump/settings_staging.py``
+# (``crontab(minute="*/15")`` → 900s). Only used to translate a failure
+# streak count into a human-readable "was down for ~X" estimate on the
+# recovery post — the probe's escalation logic itself never depends on it.
+_PROBE_CADENCE_SECONDS_DEFAULT = 15 * 60
+
+
+def _probe_cadence_seconds() -> int:
+    """Probe cadence in seconds, used to estimate outage length on recovery.
+
+    The recovery post reports how long Alertmanager was unreachable as
+    ``streak × cadence``. The cadence lives in the Beat schedule, not in
+    code, so it is exposed here (overridable via
+    ``STAGING_ALERTMANAGER_PROBE_CADENCE_SECONDS``) to keep the estimate
+    accurate if a deployment retunes the schedule — a wrong cadence only
+    skews the cosmetic duration text, never whether the probe escalates.
+    """
+    raw = getattr(
+        settings,
+        "STAGING_ALERTMANAGER_PROBE_CADENCE_SECONDS",
+        _PROBE_CADENCE_SECONDS_DEFAULT,
+    )
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = _PROBE_CADENCE_SECONDS_DEFAULT
+    return max(1, value)
+
+
+def _format_outage_duration(seconds: int) -> str:
+    """Render an outage length as a compact ``~N minutes`` / ``~N.N hours``.
+
+    Used only for the recovery post's human-readable summary, so an
+    approximate value is fine — the point is for on-call to gauge
+    severity at a glance, not for precise accounting.
+    """
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"~{minutes} minutes"
+    hours = minutes / 60
+    return f"~{hours:.1f} hours"
+
+
 def _probe_alertmanager_status() -> None:
     """Probe Alertmanager's /api/v2/status. Raises on any failure.
 
@@ -1232,12 +1276,62 @@ def _post_probe_failure(streak: int, threshold: int, last_error: str) -> None:
         "staging Alertmanager probe FAILED %d consecutive times "
         "(threshold=%d): %s", streak, threshold, last_error,
     )
+    _deliver_probe_drill_post(message, kind="failure")
+
+
+def _post_probe_recovery(streak: int, threshold: int) -> None:
+    """POST the distinct "Alertmanager dependency RECOVERED" message.
+
+    Sent on the first successful probe after a failure streak that had
+    already crossed ``threshold`` (so a single transient blip still
+    recovers silently). Worded distinctly from BOTH the
+    dependency-unavailable post and the canary-success message so a
+    drill-channel skim makes the down→up transition obvious and closes
+    the loop on the earlier outage post without ops having to infer
+    recovery from the absence of new failure posts.
+
+    Reuses the same webhook-delivery path as the failure post, so a
+    correlated "Alertmanager recovered BUT drill webhook still broken"
+    window still bumps the Prometheus counter scrape-based alerting can
+    see.
+    """
+    cadence = _probe_cadence_seconds()
+    duration = _format_outage_duration(streak * cadence)
+    base = (_alertmanager_base_url() or "").rstrip("/")
+    link = f"{base}/#/status" if base else "(STAGING_ALERTMANAGER_URL unset)"
+    message = (
+        f":white_check_mark: Staging Alertmanager dependency RECOVERED "
+        f"(was down for {duration}).\n"
+        f"GET /api/v2/status is reachable again and serving config after "
+        f"{streak} consecutive failed probes (threshold={threshold}, "
+        f"~{cadence // 60}m cadence).\n"
+        f"Staging Alertmanager: {link}\n"
+        f"This closes the earlier 'dependency UNAVAILABLE' post — it is NOT "
+        f"a canary success or a routing-check result. Re-enable any canary "
+        f"Beat entries paused during the outage. See ops/README.md → "
+        f"'Staging Alertmanager uptime probe'."
+    )
+    logger.warning(
+        "staging Alertmanager probe RECOVERED after %d consecutive failures "
+        "(threshold=%d, outage %s)", streak, threshold, duration,
+    )
+    _deliver_probe_drill_post(message, kind="recovery")
+
+
+def _deliver_probe_drill_post(message: str, *, kind: str) -> None:
+    """Best-effort POST of a probe message to the drill channel webhook.
+
+    Shared by the failure and recovery posts. On webhook delivery error
+    bumps ``staging_alertmanager_probe_webhook_failures_total`` so a
+    broken webhook still leaves a Prometheus-scraped trail. An unset
+    webhook is logged loudly rather than silently swallowed.
+    """
     webhook = _drill_webhook_url()
     if not webhook:
         logger.error(
-            "Staging Alertmanager probe streak crossed threshold but "
-            "STAGING_DRILL_WEBHOOK_URL is unset; message would have "
-            "been: %s", message,
+            "Staging Alertmanager probe %s message could not be delivered; "
+            "STAGING_DRILL_WEBHOOK_URL is unset. Message would have been: %s",
+            kind, message,
         )
         return
     body = json.dumps({"text": message}).encode("utf-8")
@@ -1253,11 +1347,10 @@ def _post_probe_failure(streak: int, threshold: int, last_error: str) -> None:
     except (urllib.error.URLError, TimeoutError) as exc:
         staging_alertmanager_probe_webhook_failures_total.inc()
         logger.exception(
-            "Failed to post staging Alertmanager probe failure to drill "
-            "channel; incremented "
-            "staging_alertmanager_probe_webhook_failures_total so the "
-            "scrape-based alerting stack still surfaces this outage: %s",
-            exc,
+            "Failed to post staging Alertmanager probe %s to drill channel; "
+            "incremented staging_alertmanager_probe_webhook_failures_total "
+            "so the scrape-based alerting stack still surfaces this: %s",
+            kind, exc,
         )
 
 
@@ -1305,7 +1398,24 @@ def probe_staging_alertmanager() -> str:
             return f"failed:posted:streak={streak}"
         return f"failed:streak={streak}"
 
+    # Read the streak BEFORE clearing it: a success that ends a streak
+    # which had already crossed the threshold must close the loop on the
+    # earlier "dependency UNAVAILABLE" post with a distinct "RECOVERED"
+    # message. A streak that never crossed the threshold (single transient
+    # blip that never posted) recovers silently — no on-call noise.
+    prior = cache.get(_PROBE_FAILURE_STREAK_CACHE_KEY)
     cache.delete(_PROBE_FAILURE_STREAK_CACHE_KEY)
+    try:
+        prior_streak = int(prior) if prior is not None else 0
+    except (TypeError, ValueError):
+        prior_streak = 0
+    if prior_streak >= threshold:
+        _post_probe_recovery(prior_streak, threshold)
+        logger.info(
+            "staging Alertmanager probe ok (recovered after streak=%d)",
+            prior_streak,
+        )
+        return f"ok:recovered:streak={prior_streak}"
     logger.info("staging Alertmanager probe ok (streak reset)")
     return "ok"
 

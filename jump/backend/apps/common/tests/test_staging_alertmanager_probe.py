@@ -123,6 +123,60 @@ class ProbeStagingAlertmanagerTests(SimpleTestCase):
         self.assertEqual(after, "failed:streak=1")
         post.assert_not_called()
 
+    def test_recovery_posts_after_streak_that_crossed_threshold(self):
+        """First success after a streak that crossed the threshold must
+        post a distinct recovery message — closing the loop on the
+        earlier dependency-unavailable post."""
+        with self._fail_probe():
+            for _ in range(3):
+                tasks.probe_staging_alertmanager()
+        with self._succeed_probe(), patch.object(
+            tasks, "_post_probe_recovery"
+        ) as recovery:
+            result = tasks.probe_staging_alertmanager()
+        self.assertEqual(result, "ok:recovered:streak=3")
+        recovery.assert_called_once()
+        streak_arg, threshold_arg = recovery.call_args.args
+        self.assertEqual(streak_arg, 3)
+        self.assertEqual(threshold_arg, 3)
+
+    def test_recovery_is_posted_only_once(self):
+        """A second consecutive success must NOT re-post recovery — the
+        streak was already cleared by the first success."""
+        with self._fail_probe():
+            for _ in range(3):
+                tasks.probe_staging_alertmanager()
+        with self._succeed_probe(), patch.object(
+            tasks, "_post_probe_recovery"
+        ) as recovery:
+            first = tasks.probe_staging_alertmanager()
+            second = tasks.probe_staging_alertmanager()
+        self.assertEqual(first, "ok:recovered:streak=3")
+        self.assertEqual(second, "ok")
+        recovery.assert_called_once()
+
+    def test_transient_blip_recovers_silently(self):
+        """A streak that never crossed the threshold must recover without
+        any recovery post — no on-call noise from a single blip."""
+        with self._fail_probe():
+            tasks.probe_staging_alertmanager()
+            tasks.probe_staging_alertmanager()
+        with self._succeed_probe(), patch.object(
+            tasks, "_post_probe_recovery"
+        ) as recovery:
+            result = tasks.probe_staging_alertmanager()
+        self.assertEqual(result, "ok")
+        recovery.assert_not_called()
+
+    def test_clean_success_does_not_post_recovery(self):
+        """A success with no prior failure streak must stay a plain ok."""
+        with self._succeed_probe(), patch.object(
+            tasks, "_post_probe_recovery"
+        ) as recovery:
+            result = tasks.probe_staging_alertmanager()
+        self.assertEqual(result, "ok")
+        recovery.assert_not_called()
+
     @override_settings(STAGING_ALERTMANAGER_URL=None)
     def test_unconfigured_alertmanager_url_counts_as_probe_failure(self):
         """A missing STAGING_ALERTMANAGER_URL is treated as "dependency
@@ -193,6 +247,48 @@ class ProbeFailureMessageTests(SimpleTestCase):
         # outage and what the network-level symptom is.
         self.assertIn("3 consecutive probes", body)
         self.assertIn("dns failure", body)
+
+    def test_recovery_message_is_distinct_and_reports_outage_length(self):
+        captured: dict[str, str] = {}
+
+        def fake_urlopen(req, timeout=10):
+            captured["body"] = req.data.decode("utf-8")
+
+            class _Resp:
+                def __enter__(self_inner):
+                    return self_inner
+
+                def __exit__(self_inner, *a):
+                    return False
+
+                def read(self_inner):
+                    return b""
+
+            return _Resp()
+
+        # Drive a 3-failure streak (crosses the threshold), then succeed.
+        with patch.object(
+            tasks,
+            "_probe_alertmanager_status",
+            side_effect=urllib.error.URLError("dns failure"),
+        ), patch.object(tasks.urllib.request, "urlopen", side_effect=fake_urlopen):
+            for _ in range(3):
+                tasks.probe_staging_alertmanager()
+        with patch.object(
+            tasks, "_probe_alertmanager_status", return_value=None
+        ), patch.object(tasks.urllib.request, "urlopen", side_effect=fake_urlopen):
+            tasks.probe_staging_alertmanager()
+
+        body = captured["body"]
+        # Distinct headline from BOTH the unavailable post and the canary
+        # success. (The body may *reference* the earlier UNAVAILABLE post
+        # to close the loop, but its headline keyword is RECOVERED.)
+        self.assertIn("dependency RECOVERED", body)
+        self.assertNotIn(":warning: Staging Alertmanager dependency UNAVAILABLE", body)
+        self.assertNotIn("Audit alert canary FAILED", body)
+        # Reports outage length derived from streak (3) × cadence (15m)
+        # = ~45 minutes, so on-call can gauge how long it was down.
+        self.assertIn("was down for ~45 minutes", body)
 
 
 @override_settings(
