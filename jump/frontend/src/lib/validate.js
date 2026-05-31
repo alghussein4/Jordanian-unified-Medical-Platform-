@@ -1,6 +1,10 @@
 // Field validators shared across forms (Round 3).
 // All return a string error message or null.
 
+// Mirrors CLINICAL_NOTE_BODY_MAX_LENGTH in jump/backend/apps/patients/serializers.py.
+// Keep these two in sync — the API rejects longer note bodies with a 400.
+export const CLINICAL_NOTE_BODY_MAX_LENGTH = 20_000;
+
 const RX_NID       = /^\d{10}$/;
 const RX_EN_NAME   = /^[A-Za-z\s\-']+$/;
 const RX_AR_NAME   = /^[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\s]+$/;

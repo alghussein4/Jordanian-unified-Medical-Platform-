@@ -6,6 +6,7 @@ import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
 import { useAuth } from "../../lib/auth";
 import { fmtDate, fmtDateTime } from "../../lib/format";
+import { CLINICAL_NOTE_BODY_MAX_LENGTH } from "../../lib/validate";
 import UrgencyBadge from "../../components/UrgencyBadge";
 
 const TABS = [
@@ -676,9 +677,12 @@ function ClinicalNotesPanel({ patientId, user }) {
 
   useEffect(() => { load(); }, [load]);
 
+  const bodyLength = form.body.length;
+  const overLimit = bodyLength > CLINICAL_NOTE_BODY_MAX_LENGTH;
+
   async function submit(e) {
     e.preventDefault();
-    if (!form.body.trim()) return;
+    if (!form.body.trim() || overLimit) return;
     setSubmitting(true);
     setError("");
     try {
@@ -737,16 +741,30 @@ function ClinicalNotesPanel({ patientId, user }) {
             </label>
           </div>
           <textarea
-            className="w-full min-h-[100px] rounded-xl border border-border bg-surface px-3 py-2 text-sm"
+            className={`w-full min-h-[100px] rounded-xl border bg-surface px-3 py-2 text-sm ${
+              overLimit ? "border-[var(--color-danger)]" : "border-border"
+            }`}
             placeholder="Write clinical note here…"
             value={form.body}
             onChange={e => setForm(f => ({ ...f, body: e.target.value }))}
             required
           />
+          <div className="flex items-center justify-between text-xs">
+            {overLimit ? (
+              <span className="text-[var(--color-danger)]">
+                Note is too long — remove {(bodyLength - CLINICAL_NOTE_BODY_MAX_LENGTH).toLocaleString("en-US")} character(s).
+              </span>
+            ) : (
+              <span />
+            )}
+            <span className={overLimit ? "text-[var(--color-danger)] font-medium" : "text-muted"}>
+              {bodyLength.toLocaleString("en-US")} / {CLINICAL_NOTE_BODY_MAX_LENGTH.toLocaleString("en-US")}
+            </span>
+          </div>
           {error && <p className="text-sm text-[var(--color-danger)]">{error}</p>}
           <div className="flex gap-2">
-            <button type="submit" disabled={submitting}
-              className="rounded-xl px-5 py-2 text-sm font-semibold disabled:opacity-50
+            <button type="submit" disabled={submitting || overLimit}
+              className="rounded-xl px-5 py-2 text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed
                 bg-[var(--color-primary)] text-[var(--color-primary-fg)] hover:opacity-90 transition">
               {submitting ? "Saving…" : "Save Note"}
             </button>
