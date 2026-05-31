@@ -59,6 +59,46 @@ groups:
             "Routing-check heartbeat watchdog".
           runbook: https://github.com/BasilH0/jump-jordanian-unified-medical-platform/blob/main/jump/backend/ops/runbooks/audit-trail-failures.md#routing-check-heartbeat-watchdog-absent
 
+      # Fallback signal for the worst-case correlated outage: staging
+      # Alertmanager is down AND the drill-channel webhook is broken at
+      # the same time, so the uptime probe
+      # (apps.common.tasks.probe_staging_alertmanager) cannot deliver
+      # its "dependency unavailable" post. When that happens the probe
+      # increments staging_alertmanager_probe_webhook_failures_total
+      # (apps.common.metrics) — the one place the failure survives once
+      # both push channels are gone. Nothing else watches this counter,
+      # so without this rule the fallback is scraped but never surfaced.
+      # The probe failing to post is by definition rare (it requires two
+      # dependencies to be down together), so ANY increase is worth
+      # paging on. Window = 1h reliably catches a single increment given
+      # the 15-minute probe cadence (and the ~45-minute first-post delay
+      # at the default failure threshold) without depending on the dead
+      # Alertmanager to notice. service="jump-backend" mirrors the
+      # scrape job's label so the selector matches the probe's samples.
+      # See ops/README.md → "Staging Alertmanager uptime probe".
+      - alert: StagingAlertmanagerProbeWebhookFailing
+        expr: increase(staging_alertmanager_probe_webhook_failures_total{service="jump-backend"}[1h]) > 0
+        for: 5m
+        labels:
+          severity: page
+          service: jump-backend
+          component: audit-trail
+        annotations:
+          summary: "Staging Alertmanager probe cannot reach the drill channel"
+          description: |
+            staging_alertmanager_probe_webhook_failures_total has
+            increased in the last hour. The staging Alertmanager uptime
+            probe tried to post a "dependency unavailable" alert to the
+            drill channel and the webhook delivery itself failed — i.e.
+            staging Alertmanager AND the drill-channel webhook are both
+            broken at the same time. This counter is the only remaining
+            signal once both push channels are down, so it pages
+            directly. Likely causes: drill webhook URL rotated/expired,
+            a network change that took out both endpoints, or a staging
+            outage. See ops/README.md → "Staging Alertmanager uptime
+            probe".
+          runbook: https://github.com/BasilH0/jump-jordanian-unified-medical-platform/blob/main/jump/backend/ops/runbooks/audit-trail-failures.md#staging-alertmanager-probe-webhook-failing
+
       - alert: AuditRecordFailuresPage
         expr: sum by (action, entity_type) (rate(audit_record_failures_total{service="jump-backend"}[5m])) > 0.1
         for: 5m
