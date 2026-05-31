@@ -10,11 +10,14 @@ on:
       # even when no rule file is touched in the same PR.
       - "jump/backend/apps/common/metrics.py"
       # The alert-lint *unit tests* below pin the checker logic itself
-      # (slugify, anchor resolution, runbook-shape contract). A change to
-      # the checkers, their tests, the canary/probe code they exercise, or
-      # the in-repo runbook docs the anchor checker resolves against must
-      # re-run those tests — otherwise a weakening of the checker could
-      # land green because the proof it still flags bad links never ran.
+      # (slugify, anchor resolution, runbook-shape contract) and the
+      # exported-metrics checker's PromQL extractor + registry walk. A
+      # change to the checkers, their tests, the canary/probe code they
+      # exercise, or the in-repo runbook docs the anchor checker resolves
+      # against must re-run those tests — otherwise a weakening of the
+      # checker could land green because the proof it still flags bad
+      # links / unexported metrics never ran. ``tests/**`` covers the
+      # exported-metrics self-guard (test_audit_exported_metrics.py) too.
       - "jump/backend/apps/common/tasks.py"
       - "jump/backend/apps/common/alertmanager_routing.py"
       - "jump/backend/apps/common/tests/**"
@@ -168,13 +171,15 @@ jobs:
         run: |
           set -euo pipefail
           # The ``promtool check rules`` + script steps above prove the
-          # *current* rule files pass the runbook/label checkers, but they
-          # never run the unit tests that pin the checker *logic* itself
-          # (slugify, anchor resolution, the runbook-shape contract). If a
-          # future change weakened that logic so it stopped flagging dead
-          # links, the script could still exit 0 on today's rules and the
-          # regression would land green. This job runs those tests so the
-          # checkers are guarded, not just their current pass result.
+          # *current* rule files pass the runbook/label/exported-metric
+          # checkers, but they never run the unit tests that pin the checker
+          # *logic* itself (slugify, anchor resolution, the runbook-shape
+          # contract, and the exported-metrics PromQL extractor + registry
+          # walk). If a future change weakened that logic so it stopped
+          # flagging dead links or unexported metrics, the scripts could
+          # still exit 0 on today's rules and the regression would land
+          # green. This job runs those tests so the checkers are guarded,
+          # not just their current pass result.
           #
           # The tests are Django ``SimpleTestCase``s (no database), so we
           # install only the subset of jump/backend/requirements.txt needed
@@ -200,7 +205,10 @@ jobs:
         # SimpleTestCases, so no Postgres is needed. Listing the modules
         # explicitly (rather than ``manage.py test apps.common``) keeps the
         # job database-free: sibling test modules in the same package use
-        # the DB-backed ``TestCase`` and would require a live Postgres.
+        # the DB-backed ``TestCase`` and would require a live Postgres. The
+        # exported-metrics self-guard (test_audit_exported_metrics) runs
+        # here alongside the other ops-contract tests, so a regression in
+        # the checker's PromQL extractor / registry walk is caught too.
         working-directory: jump/backend
         env:
           DJANGO_DEBUG: "true"
@@ -209,6 +217,7 @@ jobs:
           python manage.py test \
             apps.common.tests.test_alert_runbooks_check \
             apps.common.tests.test_audit_alert_rule_labels \
+            apps.common.tests.test_audit_exported_metrics \
             apps.common.tests.test_routing_check_watchdog_alert \
             apps.common.tests.test_canary_routing_check_heartbeat \
             apps.common.tests.test_staging_alertmanager_probe_alert \
