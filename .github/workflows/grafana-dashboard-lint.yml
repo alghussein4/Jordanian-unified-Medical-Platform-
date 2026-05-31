@@ -5,6 +5,11 @@ on:
     paths:
       - "jump/backend/ops/grafana/**"
       - "jump/backend/ops/check_exported_metrics.py"
+      # The uid/title + gridPos structural lints now live in this shared
+      # module and its unit-test guard, so a change to either must re-run
+      # the workflow that runs them.
+      - "jump/backend/ops/check_dashboard_layout.py"
+      - "jump/backend/apps/common/tests/test_dashboard_layout_check.py"
       # A metric renamed/removed here can leave a panel that parses clean
       # but shows "No data" forever, so changes to the registry must
       # re-run this lint even when no dashboard is touched in the same PR.
@@ -24,6 +29,8 @@ on:
     paths:
       - "jump/backend/ops/grafana/**"
       - "jump/backend/ops/check_exported_metrics.py"
+      - "jump/backend/ops/check_dashboard_layout.py"
+      - "jump/backend/apps/common/tests/test_dashboard_layout_check.py"
       - "jump/backend/apps/common/metrics.py"
       - "jump/backend/ops/prometheus/scrape.yml"
       - "jump/backend/ops/prometheus/audit_alerts.yml"
@@ -225,115 +232,13 @@ jobs:
           python-version: "3.12"
 
       - name: Assert no two dashboards share a uid or title
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import collections
-          import json
-          import os
-          import pathlib
-          import sys
-
-          dashboard_dir = pathlib.Path(os.environ["DASHBOARD_DIR"])
-          # Same discovery + ordering as the parse job so the two lints
-          # agree on which files are in scope and the failure output is
-          # deterministic across runs.
-          dashboard_paths = sorted(dashboard_dir.glob("*.json"))
-
-          if not dashboard_paths:
-              # Mirror the parse job: an empty grafana/ directory is a
-              # failure, not a silent pass. (The parse job already says
-              # this too, but this job runs independently and must not
-              # green on an empty tree either.)
-              print(
-                  f"::error::No dashboards found under {dashboard_dir}/*.json. "
-                  "If dashboards were intentionally removed, also remove this "
-                  "workflow; otherwise this lint would silently pass forever.",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-
-          # Map each top-level uid / title to the files that claim it. A
-          # value claimed by more than one file is the import-slot
-          # collision this lint exists to catch: Grafana keys imports by
-          # uid (and warns / overwrites on a title clash), so two files
-          # sharing either one means importing both silently leaves only
-          # the last one imported.
-          uids = collections.defaultdict(list)
-          titles = collections.defaultdict(list)
-
-          parse_failures = []
-          for dashboard_path in dashboard_paths:
-              try:
-                  dashboard = json.loads(dashboard_path.read_text())
-              except json.JSONDecodeError as e:
-                  # The parse job is the canonical owner of JSON-validity
-                  # errors; flag it here too so this job does not crash on
-                  # a malformed file, but let both jobs fail the PR.
-                  print(f"::error file={dashboard_path}::Invalid JSON: {e}", file=sys.stderr)
-                  parse_failures.append(str(dashboard_path))
-                  continue
-
-              uid = dashboard.get("uid")
-              if uid is None or (isinstance(uid, str) and not uid.strip()):
-                  # A missing uid means Grafana assigns a random one on
-                  # import, which defeats version-controlling the
-                  # dashboard (the next import creates a duplicate rather
-                  # than updating in place). Require an explicit uid.
-                  print(
-                      f"::error file={dashboard_path}::Dashboard is missing a "
-                      "top-level `uid`. Set a stable, unique uid so imports "
-                      "update in place instead of creating duplicates.",
-                      file=sys.stderr,
-                  )
-                  parse_failures.append(str(dashboard_path))
-              else:
-                  uids[uid].append(str(dashboard_path))
-
-              title = dashboard.get("title")
-              if title is None or (isinstance(title, str) and not title.strip()):
-                  print(
-                      f"::error file={dashboard_path}::Dashboard is missing a "
-                      "top-level `title`. Set a unique title so it is "
-                      "distinguishable in the Grafana dashboard list.",
-                      file=sys.stderr,
-                  )
-                  parse_failures.append(str(dashboard_path))
-              else:
-                  titles[title].append(str(dashboard_path))
-
-          collisions = []
-          for uid, paths in sorted(uids.items()):
-              if len(paths) > 1:
-                  collisions.append(
-                      f"uid {uid!r} is claimed by {len(paths)} dashboards: "
-                      + ", ".join(sorted(paths))
-                  )
-          for title, paths in sorted(titles.items()):
-              if len(paths) > 1:
-                  collisions.append(
-                      f"title {title!r} is claimed by {len(paths)} dashboards: "
-                      + ", ".join(sorted(paths))
-                  )
-
-          if collisions:
-              print(
-                  "::error::Two or more dashboards claim the same Grafana "
-                  "import slot. Importing them both silently overwrites the "
-                  "first with the last — give each a distinct uid and title:",
-                  file=sys.stderr,
-              )
-              for c in collisions:
-                  print(f"::error::{c}", file=sys.stderr)
-              sys.exit(1)
-
-          if parse_failures:
-              sys.exit(1)
-
-          print(
-              f"All {len(dashboard_paths)} dashboard(s) have a unique uid and title."
-          )
-          PY
+        # The logic lives in the shared, unit-tested module
+        # jump/backend/ops/check_dashboard_layout.py (guarded by
+        # apps/common/tests/test_dashboard_layout_check.py and the
+        # dashboard-layout-checks-tested job below) so a refactor that
+        # silently breaks it fails the PR instead of passing on the
+        # current clean dashboard.
+        run: python jump/backend/ops/check_dashboard_layout.py --dashboards-dir "$DASHBOARD_DIR" --check uid-title
 
   dashboard-panel-gridpos-no-overlap:
     name: No two panels share a grid slot
@@ -350,135 +255,13 @@ jobs:
           python-version: "3.12"
 
       - name: Assert no two panels in a dashboard have overlapping gridPos
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json
-          import os
-          import pathlib
-          import sys
-
-          dashboard_dir = pathlib.Path(os.environ["DASHBOARD_DIR"])
-          # Same discovery + ordering as the sibling jobs so all the
-          # dashboard lints agree on which files are in scope and the
-          # failure output is deterministic across runs.
-          dashboard_paths = sorted(dashboard_dir.glob("*.json"))
-
-          if not dashboard_paths:
-              # Mirror the other jobs: an empty grafana/ directory is a
-              # failure, not a silent pass.
-              print(
-                  f"::error::No dashboards found under {dashboard_dir}/*.json. "
-                  "If dashboards were intentionally removed, also remove this "
-                  "workflow; otherwise this lint would silently pass forever.",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-
-          def grid_rect(panel):
-              # Return (x, y, w, h) as ints if the panel carries a complete,
-              # numeric gridPos, else None. A panel without a usable gridPos
-              # can't be positioned against its siblings here; the other
-              # lints own structural validity, so skip rather than fail.
-              gp = panel.get("gridPos")
-              if not isinstance(gp, dict):
-                  return None
-              try:
-                  x, y, w, h = (gp["x"], gp["y"], gp["w"], gp["h"])
-              except (KeyError, TypeError):
-                  return None
-              if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (x, y, w, h)):
-                  return None
-              return (int(x), int(y), int(w), int(h))
-
-          def overlaps(a, b):
-              # Half-open rectangles: two panels that merely share an edge
-              # (e.g. one ends at x=8, the next starts at x=8) are adjacent,
-              # not overlapping. They overlap only when their interiors
-              # intersect on both axes — which is exactly the case Grafana
-              # resolves by stacking one panel on top of the other.
-              ax, ay, aw, ah = a
-              bx, by, bw, bh = b
-              return (
-                  ax < bx + bw
-                  and bx < ax + aw
-                  and ay < by + bh
-                  and by < ay + ah
-              )
-
-          # Compare panels only against the siblings in the same container.
-          # Grafana grid coordinates are relative to the container a panel
-          # lives in (top level, or the panels[] of a collapsed row), so a
-          # row marker and the panels nested under it are NOT in the same
-          # coordinate space and must not be cross-compared — doing so would
-          # invent false overlaps. Recurse into row children and compare
-          # each level on its own.
-          def iter_containers(panels, where):
-              yield where, panels
-              for panel in panels or []:
-                  child = panel.get("panels")
-                  if child:
-                      pid = panel.get("id", "?")
-                      ptitle = panel.get("title", "<untitled>")
-                      yield f"{where} > row #{pid} {ptitle!r}", child
-
-          parse_failures = []
-          overlap_failures = []
-          for dashboard_path in dashboard_paths:
-              try:
-                  dashboard = json.loads(dashboard_path.read_text())
-              except json.JSONDecodeError as e:
-                  # The parse job is the canonical owner of JSON-validity
-                  # errors; flag it here too so this job does not crash on a
-                  # malformed file, but let both jobs fail the PR.
-                  print(f"::error file={dashboard_path}::Invalid JSON: {e}", file=sys.stderr)
-                  parse_failures.append(str(dashboard_path))
-                  continue
-
-              for where, panels in iter_containers(dashboard.get("panels"), "panels"):
-                  placed = []
-                  for panel in panels or []:
-                      rect = grid_rect(panel)
-                      if rect is None:
-                          continue
-                      placed.append((panel, rect))
-                  for i in range(len(placed)):
-                      for j in range(i + 1, len(placed)):
-                          a_panel, a_rect = placed[i]
-                          b_panel, b_rect = placed[j]
-                          if overlaps(a_rect, b_rect):
-                              a_id = a_panel.get("id", "?")
-                              a_title = a_panel.get("title", "<untitled>")
-                              b_id = b_panel.get("id", "?")
-                              b_title = b_panel.get("title", "<untitled>")
-                              msg = (
-                                  f"panel #{a_id} {a_title!r} (gridPos "
-                                  f"x={a_rect[0]} y={a_rect[1]} w={a_rect[2]} h={a_rect[3]}) "
-                                  f"overlaps panel #{b_id} {b_title!r} (gridPos "
-                                  f"x={b_rect[0]} y={b_rect[1]} w={b_rect[2]} h={b_rect[3]}) "
-                                  f"in {where}"
-                              )
-                              print(f"::error file={dashboard_path}::{msg}", file=sys.stderr)
-                              overlap_failures.append(str(dashboard_path))
-
-          if overlap_failures:
-              offending = ", ".join(sorted(set(overlap_failures)))
-              print(
-                  "::error::Two or more panels share the same grid slot. "
-                  "Grafana stacks overlapping panels on top of each other so "
-                  "one is invisible until an operator drags it aside — give "
-                  f"each panel a non-overlapping gridPos. Offending file(s): {offending}",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-
-          if parse_failures:
-              sys.exit(1)
-
-          print(
-              f"All {len(dashboard_paths)} dashboard(s) have non-overlapping panel gridPos."
-          )
-          PY
+        # The logic lives in the shared, unit-tested module
+        # jump/backend/ops/check_dashboard_layout.py (guarded by
+        # apps/common/tests/test_dashboard_layout_check.py and the
+        # dashboard-layout-checks-tested job below) so a refactor that
+        # inverts the overlap comparison or stops walking row children
+        # fails the PR instead of passing on the current clean dashboard.
+        run: python jump/backend/ops/check_dashboard_layout.py --dashboards-dir "$DASHBOARD_DIR" --check gridpos
 
   dashboard-panel-id-refid-unique:
     name: Panel ids and target refIds are unique
@@ -987,3 +770,26 @@ jobs:
 
           print("\nAll panel label selectors match a label their metric emits.")
           PY
+
+  dashboard-layout-checks-tested:
+    name: Layout-check logic is unit tested
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run the dashboard-layout check unit tests
+        # The uid/title-uniqueness and gridPos-overlap logic used by the
+        # dashboard-uid-title-unique and dashboard-panel-gridpos-no-overlap
+        # jobs lives in jump/backend/ops/check_dashboard_layout.py. Without
+        # this job a refactor that inverted the overlap comparison or stopped
+        # walking row children would pass CI on the current clean dashboard
+        # and silently stop catching the bugs those jobs exist to prevent.
+        # The test module is plain-stdlib unittest (no Django, no third-party
+        # deps) so it runs here with a bare python.
+        run: python jump/backend/apps/common/tests/test_dashboard_layout_check.py
