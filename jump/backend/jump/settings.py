@@ -55,8 +55,13 @@ if not _JWT_SIGNING_KEY:
     )
 
 # Hosts: open in dev (some hosting platforms rewrite the Host header), explicit in prod.
-_default_hosts = "*" if DEBUG else "localhost,127.0.0.1"
+_default_hosts = "*" if DEBUG else "localhost,127.0.0.1,healthcheck.railway.app"
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", _default_hosts).split(",") if h.strip()]
+
+# When deployed on Railway, also accept the auto-assigned public domain.
+_railway_domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN")
+if _railway_domain and _railway_domain not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(_railway_domain)
 
 CSRF_TRUSTED_ORIGINS = [
     o.strip() for o in os.environ.get(
