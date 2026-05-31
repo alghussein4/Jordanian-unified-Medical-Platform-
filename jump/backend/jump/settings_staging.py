@@ -224,6 +224,18 @@ STAGING_PROMETHEUS_PROBE_FAILURE_THRESHOLD = int(
     os.environ.get("STAGING_PROMETHEUS_PROBE_FAILURE_THRESHOLD", "3")
 )
 
+# Prometheus probe cadence in seconds. MUST match the Beat schedule
+# above (``crontab(minute="*/5")`` → 300s). Only used to translate a
+# failure streak into the "was down for ~X" estimate on the recovery
+# post the probe sends on the first success after an outage — the
+# escalation logic itself never depends on it, so a stale value here
+# only skews the cosmetic duration text, never whether the probe posts.
+# Kept in sync with the schedule here so retuning the cadence updates
+# both at once.
+STAGING_PROMETHEUS_PROBE_CADENCE_SECONDS = int(
+    os.environ.get("STAGING_PROMETHEUS_PROBE_CADENCE_SECONDS", str(5 * 60))
+)
+
 # Maximum age (in seconds) of a routing check's last successful run
 # before ``apps.common.tasks.check_canary_routing_check_heartbeat``
 # posts a distinct "routing-check heartbeat missed" message to the

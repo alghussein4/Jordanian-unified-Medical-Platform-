@@ -1559,6 +1559,36 @@ def _prometheus_probe_failure_threshold() -> int:
     return max(1, value)
 
 
+# Default Prometheus probe cadence in seconds. Must mirror the Beat
+# schedule for ``probe_staging_prometheus`` in ``jump/settings_staging.py``
+# (``crontab(minute="*/5")`` → 300s). Only used to translate a failure
+# streak count into a human-readable "was down for ~X" estimate on the
+# recovery post — the probe's escalation logic itself never depends on it.
+_PROMETHEUS_PROBE_CADENCE_SECONDS_DEFAULT = 5 * 60
+
+
+def _prometheus_probe_cadence_seconds() -> int:
+    """Prometheus probe cadence in seconds, used to estimate outage length.
+
+    The recovery post reports how long Prometheus was unreachable as
+    ``streak × cadence``. The cadence lives in the Beat schedule, not in
+    code, so it is exposed here (overridable via
+    ``STAGING_PROMETHEUS_PROBE_CADENCE_SECONDS``) to keep the estimate
+    accurate if a deployment retunes the schedule — a wrong cadence only
+    skews the cosmetic duration text, never whether the probe escalates.
+    """
+    raw = getattr(
+        settings,
+        "STAGING_PROMETHEUS_PROBE_CADENCE_SECONDS",
+        _PROMETHEUS_PROBE_CADENCE_SECONDS_DEFAULT,
+    )
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = _PROMETHEUS_PROBE_CADENCE_SECONDS_DEFAULT
+    return max(1, value)
+
+
 def _http_get_prometheus(url: str) -> bytes:
     """GET a Prometheus URL and return the raw body. Raises on failure.
 
@@ -1720,6 +1750,74 @@ def _post_prometheus_probe_failure(
         )
 
 
+def _post_prometheus_probe_recovery(streak: int, threshold: int) -> None:
+    """POST the distinct "Prometheus dependency RECOVERED" message.
+
+    Sent on the first successful probe after a failure streak that had
+    already crossed ``threshold`` (so a single transient blip still
+    recovers silently). Worded distinctly from the
+    dependency-unavailable post, the Alertmanager recovery post, and the
+    canary-success message so a drill-channel skim makes the down→up
+    transition obvious and closes the loop on the earlier outage post
+    without ops having to infer recovery from the absence of new failure
+    posts.
+
+    Bumps ``staging_prometheus_probe_webhook_failures_total`` on webhook
+    delivery error so a correlated "Prometheus recovered BUT drill
+    webhook still broken" window still leaves a breadcrumb a
+    remote-write / federated long-term store can see.
+    """
+    cadence = _prometheus_probe_cadence_seconds()
+    duration = _format_outage_duration(streak * cadence)
+    base = (_prometheus_base_url() or "").rstrip("/")
+    link = base if base else "(STAGING_PROMETHEUS_URL unset)"
+    message = (
+        f":white_check_mark: Staging Prometheus dependency RECOVERED "
+        f"(was down for {duration}).\n"
+        f"Liveness/readiness/query probes are passing again after "
+        f"{streak} consecutive failed probes (threshold={threshold}, "
+        f"~{cadence // 60}m cadence).\n"
+        f"Staging Prometheus: {link}\n"
+        f"This closes the earlier 'Prometheus dependency UNAVAILABLE' "
+        f"post — it is NOT an Alertmanager recovery, a canary success, "
+        f"or a routing-check result. The scrape-based escalation stack "
+        f"is collecting metrics and evaluating rules again; any "
+        f"audit-alert or canary regression suppressed during the outage "
+        f"window can now fire. See ops/README.md → 'Staging Prometheus "
+        f"uptime probe'."
+    )
+    logger.warning(
+        "staging Prometheus probe RECOVERED after %d consecutive failures "
+        "(threshold=%d, outage %s)", streak, threshold, duration,
+    )
+    webhook = _drill_webhook_url()
+    if not webhook:
+        logger.error(
+            "Staging Prometheus probe recovery could not be delivered; "
+            "STAGING_DRILL_WEBHOOK_URL is unset. Message would have "
+            "been: %s", message,
+        )
+        return
+    body = json.dumps({"text": message}).encode("utf-8")
+    req = urllib.request.Request(
+        webhook,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
+    except (urllib.error.URLError, TimeoutError) as exc:
+        staging_prometheus_probe_webhook_failures_total.inc()
+        logger.exception(
+            "Failed to post staging Prometheus probe recovery to drill "
+            "channel; incremented "
+            "staging_prometheus_probe_webhook_failures_total so a "
+            "remote-write / federated store still surfaces this: %s", exc,
+        )
+
+
 @shared_task(name="apps.common.tasks.probe_staging_prometheus")
 def probe_staging_prometheus() -> str:
     """Probe staging Prometheus and escalate after sustained outages.
@@ -1733,7 +1831,11 @@ def probe_staging_prometheus() -> str:
     consecutive failures so a multi-day outage produces a steady
     low-volume signal rather than a per-run flood.
 
-    On any successful probe the streak resets to zero.
+    On the first successful probe after a streak that had crossed the
+    threshold, posts a distinct "dependency RECOVERED (was down for ~X)"
+    message that closes the loop on the earlier outage post. A streak
+    that never crossed the threshold (single transient blip) recovers
+    silently. On any successful probe the streak resets to zero.
     """
     threshold = _prometheus_probe_failure_threshold()
     try:
@@ -1764,7 +1866,24 @@ def probe_staging_prometheus() -> str:
             return f"failed:posted:streak={streak}"
         return f"failed:streak={streak}"
 
+    # Read the streak BEFORE clearing it: a success that ends a streak
+    # which had already crossed the threshold must close the loop on the
+    # earlier "dependency UNAVAILABLE" post with a distinct "RECOVERED"
+    # message. A streak that never crossed the threshold (single transient
+    # blip that never posted) recovers silently — no on-call noise.
+    prior = cache.get(_PROMETHEUS_PROBE_FAILURE_STREAK_CACHE_KEY)
     cache.delete(_PROMETHEUS_PROBE_FAILURE_STREAK_CACHE_KEY)
+    try:
+        prior_streak = int(prior) if prior is not None else 0
+    except (TypeError, ValueError):
+        prior_streak = 0
+    if prior_streak >= threshold:
+        _post_prometheus_probe_recovery(prior_streak, threshold)
+        logger.info(
+            "staging Prometheus probe ok (recovered after streak=%d)",
+            prior_streak,
+        )
+        return f"ok:recovered:streak={prior_streak}"
     logger.info("staging Prometheus probe ok (streak reset)")
     return "ok"
 
