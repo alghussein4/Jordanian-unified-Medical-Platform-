@@ -38,6 +38,26 @@ counter they observe.
   the staging canary import at module load. Reproduce locally with
   `promtool check rules jump/backend/ops/prometheus/audit_alerts.yml`
   before pushing if you are editing alert rules.
+  The same workflow also runs a second job,
+  `rule-metric-names-exported`, that closes the parse-clean-but-never-
+  fires gap for alert rules — the rule-file analogue of the dashboard
+  `dashboard-metric-names-exported` check below, and worse than a blank
+  panel because a renamed metric leaves an alert that silently never
+  fires and the staging canary may not exercise every rule. It runs the
+  shared checker `jump/backend/ops/check_exported_metrics.py --rules`,
+  which imports `apps/common/metrics.py` against the pinned
+  `prometheus-client` version, walks the `REGISTRY` to learn which metric
+  family / sample names the backend actually exposes at `/api/v1/metrics`
+  (deriving `_total` / `_created` / `_bucket` / `_sum` / `_count`
+  suffixes from each family's type), extracts the metric-name references
+  from every `expr` in every alert *and* recording rule across every
+  rule file under `prometheus/`, and fails the PR if any reference is not
+  in the exported set. A counter rename in `apps/common/metrics.py` that
+  forgets to update a rule is caught in CI instead of going silent until
+  on-call needs the alert and it isn't there. The check re-runs whenever
+  `metrics.py` itself changes, not just when a rule file is touched.
+  Reproduce locally with
+  `python jump/backend/ops/check_exported_metrics.py --rules`.
 - `grafana/audit_trail_dashboard.json` — importable Grafana dashboard
   with the `rate(audit_record_failures_total[5m])` panel on-call uses
   to confirm "normal = flat zero" at a glance, plus a 1h total and a
@@ -73,20 +93,25 @@ counter they observe.
   "No data"-forever gap: a panel `expr` can parse fine yet reference
   a metric name (e.g. `audit_record_failures_total`) that the backend
   was refactored to rename or drop, and today that only surfaces when
-  an operator opens the dashboard to a blank panel. The job imports
-  `apps/common/metrics.py` against the pinned `prometheus-client`
-  version the backend ships, walks the `REGISTRY` to collect the
-  metric family / sample names the backend will actually expose at
-  `/api/v1/metrics` (deriving `_total` / `_created` / `_bucket` /
-  `_sum` / `_count` suffixes from each family's type, since labeled
-  counters have no materialized samples until first observation),
-  extracts the metric-name references from each panel's `expr` by
-  stripping string literals, label selectors, range selectors, and
-  aggregation modifier clauses and then filtering out PromQL
-  function / aggregator / keyword tokens, and fails the PR if any
-  remaining reference is not in the exported set. A counter rename
-  in `apps/common/metrics.py` that forgets to update this dashboard
-  is caught in CI instead of going silent until on-call notices.
+  an operator opens the dashboard to a blank panel. The job runs the
+  shared checker `jump/backend/ops/check_exported_metrics.py
+  --dashboards` (the same script the `rule-metric-names-exported` job
+  above runs with `--rules`), which imports `apps/common/metrics.py`
+  against the pinned `prometheus-client` version the backend ships,
+  walks the `REGISTRY` to collect the metric family / sample names the
+  backend will actually expose at `/api/v1/metrics` (deriving `_total`
+  / `_created` / `_bucket` / `_sum` / `_count` suffixes from each
+  family's type, since labeled counters have no materialized samples
+  until first observation), extracts the metric-name references from
+  each panel's `expr` by stripping string literals, label selectors,
+  range selectors, and aggregation modifier clauses and then filtering
+  out PromQL function / aggregator / keyword tokens, and fails the PR
+  if any remaining reference is not in the exported set. A counter
+  rename in `apps/common/metrics.py` that forgets to update this
+  dashboard is caught in CI instead of going silent until on-call
+  notices. The check re-runs whenever `metrics.py` itself changes, not
+  just when a dashboard is touched. Reproduce locally with
+  `python jump/backend/ops/check_exported_metrics.py --dashboards`.
 
 ## How to apply
 

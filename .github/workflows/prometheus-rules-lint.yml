@@ -4,12 +4,19 @@ on:
   pull_request:
     paths:
       - "jump/backend/ops/prometheus/**"
+      - "jump/backend/ops/check_exported_metrics.py"
+      # A metric renamed/removed here can leave a rule that parses clean
+      # but never fires, so changes to the registry must re-run this lint
+      # even when no rule file is touched in the same PR.
+      - "jump/backend/apps/common/metrics.py"
       - ".github/workflows/prometheus-rules-lint.yml"
   push:
     branches:
       - main
     paths:
       - "jump/backend/ops/prometheus/**"
+      - "jump/backend/ops/check_exported_metrics.py"
+      - "jump/backend/apps/common/metrics.py"
       - ".github/workflows/prometheus-rules-lint.yml"
 
 jobs:
@@ -97,3 +104,36 @@ jobs:
         # step enforces that contract at PR time so the drift is caught
         # here rather than at 04:17 UTC in staging.
         run: python jump/backend/ops/prometheus/check_alert_rule_labels.py
+
+  rule-metric-names-exported:
+    name: Rule metrics actually exported by backend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install prometheus_client and PyYAML
+        run: |
+          set -euo pipefail
+          # Pin prometheus-client to the version the backend ships (see
+          # jump/backend/requirements.txt) so the metric-family naming
+          # behaviour we introspect matches what the backend exposes at
+          # runtime. PyYAML parses the rule files.
+          pip install "prometheus-client==0.20.0" "PyYAML==6.0.3"
+
+      - name: Assert every rule metric is exported by the backend
+        # promtool check rules validates that each rule's PromQL parses,
+        # but happily accepts a rule whose metric name was renamed in the
+        # backend — the symptom is "the alert never fires" instead of a
+        # parse error, which is worse than a blank Grafana panel because
+        # the staging canary may not exercise every rule. This runs the
+        # same extractor + registry-walk the Grafana dashboard lint uses
+        # (jump/backend/ops/check_exported_metrics.py) against every alert
+        # and recording rule under jump/backend/ops/prometheus/, failing
+        # the PR if a rule references a metric the backend no longer emits.
+        run: python jump/backend/ops/check_exported_metrics.py --rules

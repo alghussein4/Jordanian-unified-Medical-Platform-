@@ -4,12 +4,19 @@ on:
   pull_request:
     paths:
       - "jump/backend/ops/grafana/**"
+      - "jump/backend/ops/check_exported_metrics.py"
+      # A metric renamed/removed here can leave a panel that parses clean
+      # but shows "No data" forever, so changes to the registry must
+      # re-run this lint even when no dashboard is touched in the same PR.
+      - "jump/backend/apps/common/metrics.py"
       - ".github/workflows/grafana-dashboard-lint.yml"
   push:
     branches:
       - main
     paths:
       - "jump/backend/ops/grafana/**"
+      - "jump/backend/ops/check_exported_metrics.py"
+      - "jump/backend/apps/common/metrics.py"
       - ".github/workflows/grafana-dashboard-lint.yml"
 
 jobs:
@@ -321,9 +328,6 @@ jobs:
   dashboard-metric-names-exported:
     name: Panel metrics actually exported by backend
     runs-on: ubuntu-latest
-    env:
-      DASHBOARD: "jump/backend/ops/grafana/audit_trail_dashboard.json"
-      METRICS_MODULE: "jump/backend/apps/common/metrics.py"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -333,187 +337,21 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install prometheus_client
+      - name: Install prometheus_client and PyYAML
         run: |
           set -euo pipefail
           # Pin to the version the backend ships (see jump/backend/requirements.txt)
           # so the metric-family naming behaviour we introspect matches what the
-          # backend actually exposes at runtime.
-          pip install "prometheus-client==0.20.0"
+          # backend actually exposes at runtime. PyYAML is pulled in because the
+          # shared checker also parses Prometheus rule files; the --dashboards
+          # mode used here does not read any YAML itself.
+          pip install "prometheus-client==0.20.0" "PyYAML==6.0.3"
 
       - name: Assert every panel metric is exported by the backend
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import importlib.util
-          import json
-          import os
-          import pathlib
-          import re
-          import sys
-
-          # ---- 1. Collect the metric names the backend actually exports ----
-          #
-          # apps/common/metrics.py is the single registry for the counters
-          # exposed at GET /api/v1/metrics. Importing it directly (rather than
-          # grepping for "Counter(") means the assertion is against the real
-          # prometheus_client family/sample names — including the implicit
-          # `_total` / `_created` samples that prometheus_client appends — so
-          # the check matches what Prometheus would actually scrape.
-          metrics_path = pathlib.Path(os.environ["METRICS_MODULE"])
-          spec = importlib.util.spec_from_file_location(
-              "jump_backend_metrics", metrics_path
-          )
-          module = importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(module)
-
-          from prometheus_client import REGISTRY  # noqa: E402
-
-          # prometheus_client only materializes per-label samples once
-          # `.labels(...)` is called, so a freshly-imported labeled Counter
-          # has an empty `family.samples`. Deriving sample names from the
-          # family type instead means the assertion matches what the
-          # backend will expose at runtime once the first observation hits,
-          # without us having to know each counter's label set.
-          TYPE_SUFFIXES = {
-              "counter": ("_total", "_created"),
-              "gauge": ("",),
-              "histogram": ("_bucket", "_count", "_sum", "_created"),
-              "summary": ("", "_count", "_sum", "_created"),
-              "info": ("_info",),
-              "stateset": ("",),
-              "gaugehistogram": ("_bucket", "_gcount", "_gsum"),
-              "unknown": ("",),
-          }
-
-          exported = set()
-          for family in REGISTRY.collect():
-              exported.add(family.name)
-              for sample in family.samples:
-                  exported.add(sample.name)
-              for suffix in TYPE_SUFFIXES.get(family.type, ("",)):
-                  exported.add(family.name + suffix)
-
-          if not exported:
-              print(
-                  "::error::Backend metrics registry is empty — "
-                  f"did {metrics_path} fail to import its Counter declarations?",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-
-          print(f"Backend exports {len(exported)} metric name(s):")
-          for n in sorted(exported):
-              print(f"  - {n}")
-
-          # ---- 2. Extract metric names referenced by each panel expr ----
-          #
-          # Strip the parts of a PromQL expression that cannot contain a
-          # metric-name reference (string literals, label-selector blocks,
-          # range selectors, aggregation modifier clauses), tokenize what
-          # remains, and subtract the PromQL keyword / function / aggregator
-          # names. What is left is the metric-name references.
-          PROMQL_FUNCTIONS = {
-              "abs", "absent", "absent_over_time", "ceil", "changes",
-              "clamp", "clamp_max", "clamp_min", "day_of_month",
-              "day_of_week", "day_of_year", "days_in_month", "delta",
-              "deriv", "exp", "floor", "histogram_avg", "histogram_count",
-              "histogram_fraction", "histogram_quantile", "histogram_stddev",
-              "histogram_stdvar", "histogram_sum", "holt_winters", "hour",
-              "idelta", "increase", "irate", "label_join", "label_replace",
-              "last_over_time", "ln", "log10", "log2", "minute", "month",
-              "predict_linear", "present_over_time", "rate", "resets",
-              "round", "scalar", "sgn", "sort", "sort_desc", "sqrt",
-              "stddev_over_time", "stdvar_over_time", "time", "timestamp",
-              "vector", "year", "avg_over_time", "min_over_time",
-              "max_over_time", "sum_over_time", "count_over_time",
-              "quantile_over_time",
-          }
-          PROMQL_AGGREGATORS = {
-              "sum", "min", "max", "avg", "group", "stddev", "stdvar",
-              "count", "count_values", "bottomk", "topk", "quantile",
-          }
-          PROMQL_KEYWORDS = {
-              "by", "without", "on", "ignoring", "group_left", "group_right",
-              "offset", "bool", "and", "or", "unless", "if", "Inf", "NaN",
-          }
-          NON_METRIC = PROMQL_FUNCTIONS | PROMQL_AGGREGATORS | PROMQL_KEYWORDS
-
-          MODIFIER_CLAUSE = re.compile(
-              r"\b(?:by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)"
-          )
-
-          def metric_names_in(expr: str) -> set[str]:
-              # Drop string literals first so a metric-shaped substring inside
-              # a label value (e.g. service="some_metric_total") can't pose as
-              # a referenced metric.
-              stripped = re.sub(r'"[^"]*"', "", expr)
-              stripped = re.sub(r"'[^']*'", "", stripped)
-              # Label selectors {foo="bar"} hold label names, not metric names.
-              stripped = re.sub(r"\{[^}]*\}", "", stripped)
-              # Range selectors [5m] hold durations.
-              stripped = re.sub(r"\[[^\]]*\]", "", stripped)
-              # Aggregation modifier label lists hold label names.
-              stripped = MODIFIER_CLAUSE.sub("", stripped)
-              tokens = set(re.findall(r"[a-zA-Z_:][a-zA-Z0-9_:]*", stripped))
-              return {t for t in tokens if t not in NON_METRIC}
-
-          dashboard_path = pathlib.Path(os.environ["DASHBOARD"])
-          dashboard = json.loads(dashboard_path.read_text())
-
-          def walk_panels(panels):
-              for panel in panels or []:
-                  yield panel
-                  yield from walk_panels(panel.get("panels"))
-
-          references = []  # (panel_id, panel_title, ref_id, expr, metric)
-          for panel in walk_panels(dashboard.get("panels")):
-              for target in panel.get("targets") or []:
-                  expr = target.get("expr")
-                  if not expr or not isinstance(expr, str):
-                      continue
-                  for metric in sorted(metric_names_in(expr)):
-                      references.append(
-                          (
-                              panel.get("id", "?"),
-                              panel.get("title", "<untitled>"),
-                              target.get("refId", "?"),
-                              expr,
-                              metric,
-                          )
-                      )
-
-          if not references:
-              print(
-                  "::error::No metric-name references extracted from any "
-                  f"panel expr in {dashboard_path}. Either the dashboard has "
-                  "no PromQL panels (covered by the sibling parse job) or "
-                  "the extractor regressed.",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-
-          print(f"\nFound {len(references)} metric reference(s) across panels:")
-          for panel_id, title, ref_id, _expr, metric in references:
-              print(f"  panel #{panel_id} {title!r} [{ref_id}] -> {metric}")
-
-          missing = [r for r in references if r[4] not in exported]
-          if missing:
-              print(
-                  "\n::error::Dashboard panel(s) reference metric(s) the "
-                  "backend does not export. Either the metric was renamed / "
-                  "removed in apps/common/metrics.py and the panel needs to "
-                  "follow, or the panel typo'd the metric name:",
-                  file=sys.stderr,
-              )
-              for panel_id, title, ref_id, expr, metric in missing:
-                  print(
-                      f"::error file={dashboard_path}::"
-                      f"panel #{panel_id} {title!r} [{ref_id}] references "
-                      f"unknown metric {metric!r} in expr: {expr}",
-                      file=sys.stderr,
-                  )
-              sys.exit(1)
-
-          print("\nAll referenced metrics are exported by the backend.")
-          PY
+        # The extractor + registry-walk lives in the shared checker
+        # jump/backend/ops/check_exported_metrics.py so the Grafana panels
+        # and the Prometheus alert/recording rules are validated against the
+        # backend's exported metric set by exactly the same logic. A counter
+        # renamed in apps/common/metrics.py that forgets to update a panel
+        # here is caught in CI instead of going silent ("No data" forever).
+        run: python jump/backend/ops/check_exported_metrics.py --dashboards
