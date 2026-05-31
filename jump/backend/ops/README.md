@@ -105,6 +105,20 @@ counter they observe.
   adjacent rather than overlapping, and fails the PR naming both
   offending panels (`id` + title), their `gridPos`, and the
   dashboard file.
+  Alongside that, the workflow runs a
+  `dashboard-panel-id-refid-unique` job that closes the intra-dashboard
+  analogue of the uid/title gap: within a single dashboard each panel
+  `id` must be unique and each target `refId` must be unique within its
+  panel. Grafana keys panels by `id` and targets by `refId` internally,
+  so two panels sharing an `id` (or one panel reusing a `refId` across
+  targets) silently misbehaves — colliding legend/series state, a series
+  that quietly disappears, and broken transformations that reference a
+  panel or target by key — with no import error to flag it. The job
+  walks panels recursively (so panels nested under a row are still
+  checked), requires every panel to carry an explicit `id`, and names
+  the offending file plus the duplicated `id` / `refId` so the fix is
+  obvious. Reproduce locally by running the workflow's `python3` step
+  for that job against `jump/backend/ops/grafana/`.
   The same workflow also runs a second job,
   `dashboard-metric-names-exported`, that closes the parse-clean-but-
   "No data"-forever gap: a panel `expr` can parse fine yet reference

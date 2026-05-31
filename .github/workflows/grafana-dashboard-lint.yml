@@ -480,6 +480,148 @@ jobs:
           )
           PY
 
+  dashboard-panel-id-refid-unique:
+    name: Panel ids and target refIds are unique
+    runs-on: ubuntu-latest
+    env:
+      DASHBOARD_DIR: "jump/backend/ops/grafana"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Assert no panel id collisions and no refId reuse within a panel
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import collections
+          import json
+          import os
+          import pathlib
+          import sys
+
+          dashboard_dir = pathlib.Path(os.environ["DASHBOARD_DIR"])
+          # Same discovery + ordering as the sibling jobs so all the
+          # dashboard lints agree on which files are in scope and the
+          # failure output is deterministic across runs.
+          dashboard_paths = sorted(dashboard_dir.glob("*.json"))
+
+          if not dashboard_paths:
+              # Mirror the other jobs: an empty grafana/ directory is a
+              # failure, not a silent pass, so this lint cannot green on an
+              # empty tree even though it runs independently.
+              print(
+                  f"::error::No dashboards found under {dashboard_dir}/*.json. "
+                  "If dashboards were intentionally removed, also remove this "
+                  "workflow; otherwise this lint would silently pass forever.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          # Grafana panels can nest inside row panels (panel.type == "row"
+          # with its own panels[]). Walk recursively so a panel grouped
+          # under a row later is still subject to the id-collision check.
+          def walk_panels(panels):
+              for panel in panels or []:
+                  yield panel
+                  yield from walk_panels(panel.get("panels"))
+
+          failures = []
+          for dashboard_path in dashboard_paths:
+              try:
+                  dashboard = json.loads(dashboard_path.read_text())
+              except json.JSONDecodeError as e:
+                  # The parse job is the canonical owner of JSON-validity
+                  # errors; flag it here too so this job does not crash on
+                  # a malformed file, but let both jobs fail the PR.
+                  print(f"::error file={dashboard_path}::Invalid JSON: {e}", file=sys.stderr)
+                  failures.append(str(dashboard_path))
+                  continue
+
+              # Panel id must be unique *within* the dashboard. Grafana keys
+              # panels by id internally, so two panels sharing one collide on
+              # legend/series state and break transformations that reference a
+              # panel by id — and it surfaces as silent misbehaviour, not an
+              # import error.
+              panel_ids = collections.defaultdict(list)
+              for panel in walk_panels(dashboard.get("panels")):
+                  panel_id = panel.get("id")
+                  panel_title = panel.get("title", "<untitled>")
+                  if panel_id is None:
+                      # A missing id means Grafana assigns one on import,
+                      # which is non-deterministic and defeats the point of
+                      # version-controlling the panel layout. Require one.
+                      print(
+                          f"::error file={dashboard_path}::Panel {panel_title!r} "
+                          "is missing an `id`. Give every panel a stable, "
+                          "unique integer id.",
+                          file=sys.stderr,
+                      )
+                      failures.append(str(dashboard_path))
+                      continue
+                  panel_ids[panel_id].append(panel_title)
+
+                  # refId must be unique *within* a panel's targets. Grafana
+                  # keys each target by refId; two targets sharing one means
+                  # the second silently shadows the first (one series quietly
+                  # disappears, and transformations that name the refId pick
+                  # an ambiguous input).
+                  ref_ids = collections.defaultdict(int)
+                  for target in panel.get("targets") or []:
+                      ref_id = target.get("refId")
+                      if ref_id is None:
+                          # Don't fail on a missing refId here — a target
+                          # without one is a separate concern and the PromQL
+                          # parse job already exercises target shape. Only
+                          # the *collision* is this lint's responsibility.
+                          continue
+                      ref_ids[ref_id] += 1
+                  dup_ref_ids = sorted(r for r, n in ref_ids.items() if n > 1)
+                  if dup_ref_ids:
+                      for ref_id in dup_ref_ids:
+                          print(
+                              f"::error file={dashboard_path}::Panel #{panel_id} "
+                              f"{panel_title!r} reuses refId {ref_id!r} across "
+                              f"{ref_ids[ref_id]} targets. Give each target in a "
+                              "panel a distinct refId.",
+                              file=sys.stderr,
+                          )
+                      failures.append(str(dashboard_path))
+
+              for panel_id, titles in sorted(
+                  panel_ids.items(), key=lambda kv: str(kv[0])
+              ):
+                  if len(titles) > 1:
+                      print(
+                          f"::error file={dashboard_path}::Panel id {panel_id} is "
+                          f"shared by {len(titles)} panels: "
+                          + ", ".join(repr(t) for t in titles)
+                          + ". Give each panel a unique id.",
+                          file=sys.stderr,
+                      )
+                      failures.append(str(dashboard_path))
+
+          if failures:
+              # De-dup so a file with both a panel-id clash and a refId reuse
+              # is only listed once in the summary line.
+              unique_failures = sorted(set(failures))
+              print(
+                  f"::error::Panel id / refId lint failed for "
+                  f"{len(unique_failures)} file(s): " + ", ".join(unique_failures),
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print(
+              f"All {len(dashboard_paths)} dashboard(s) have unique panel ids "
+              "and per-panel refIds."
+          )
+          PY
+
   dashboard-metric-names-exported:
     name: Panel metrics actually exported by backend
     runs-on: ubuntu-latest
