@@ -97,6 +97,25 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.common.tasks.probe_staging_alertmanager",
         "schedule": crontab(minute="*/15"),
     },
+    # Staging Prometheus uptime probe. Runs every 5 minutes, tracks
+    # consecutive failures in the Django cache, and posts a distinct
+    # "Prometheus dependency unavailable" message to the drill channel
+    # only after STAGING_PROMETHEUS_PROBE_FAILURE_THRESHOLD (default 3)
+    # consecutive failures — i.e. after ~15 minutes of sustained outage.
+    #
+    # The nightly canary's "scrape target down" pre-check only runs at
+    # the canary cadence, so a dead staging Prometheus between canary
+    # runs would go unnoticed for up to 24 hours — during which the
+    # ENTIRE scrape-based escalation stack is blind (every counter the
+    # alert rules depend on stops being collected). This probe surfaces
+    # that within minutes instead. Independent of the Alertmanager probe
+    # on purpose: a dead Prometheus and a dead Alertmanager are distinct
+    # outages with distinct fixes. See ops/README.md → "Staging
+    # Prometheus uptime probe".
+    "staging-prometheus-probe": {
+        "task": "apps.common.tasks.probe_staging_prometheus",
+        "schedule": crontab(minute="*/5"),
+    },
     # Routing-check liveness watchdog. Each of the two routing-check
     # Beat entries above only protects against silent route-config
     # drift if it actually runs — if Celery Beat is stopped, the
@@ -179,6 +198,20 @@ STAGING_PROMETHEUS_URL = os.environ.get("STAGING_PROMETHEUS_URL") or None
 # uses a different `job:` name for this target.
 STAGING_PROMETHEUS_SCRAPE_JOB = (
     os.environ.get("STAGING_PROMETHEUS_SCRAPE_JOB") or None
+)
+
+# Number of consecutive failed probes of staging Prometheus' liveness
+# endpoint (via ``GET /-/healthy``) before
+# ``apps.common.tasks.probe_staging_prometheus`` posts a distinct
+# "Prometheus dependency unavailable" message to the drill channel.
+# At the default 5-minute probe cadence the default of 3 corresponds to
+# ~15 minutes of sustained unavailability — long enough to ignore
+# transient network blips, short enough to surface a dead Prometheus
+# within minutes instead of waiting up to 24h for the next nightly
+# canary's scrape-target pre-check to notice. Uses the same
+# STAGING_PROMETHEUS_URL as the canary's scrape-target health check.
+STAGING_PROMETHEUS_PROBE_FAILURE_THRESHOLD = int(
+    os.environ.get("STAGING_PROMETHEUS_PROBE_FAILURE_THRESHOLD", "3")
 )
 
 # Maximum age (in seconds) of a routing check's last successful run

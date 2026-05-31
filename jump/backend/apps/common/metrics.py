@@ -53,6 +53,30 @@ staging_alertmanager_probe_webhook_failures_total = Counter(
     "webhook.",
 )
 
+# Secondary escalation path for the staging Prometheus uptime probe.
+# The two nightly canaries, the routing checks, and the Alertmanager
+# probe all assume staging Prometheus is reachable on the cadence they
+# run. The "scrape target down" pre-check inside the canary only runs
+# nightly, so if staging Prometheus itself (the server, not the scrape
+# target) goes silent between canary runs nothing notices for up to 24
+# hours. The Prometheus uptime probe closes that gap on a short cadence;
+# its primary failure channel is a POST to STAGING_DRILL_WEBHOOK_URL
+# after N consecutive probe failures, but if that webhook itself is
+# broken (DNS error, 5xx, wrong URL) ops would never learn Prometheus
+# went silent. Incrementing this counter on every probe-webhook delivery
+# failure means the same Prometheus scrape that already collects
+# audit_record_failures_total would surface "Prometheus probe AND drill
+# webhook are both broken" — except that scrape itself depends on
+# Prometheus being up, so this counter is the breadcrumb a remote-write
+# / federated long-term store can still see for the worst-case
+# correlated outage.
+staging_prometheus_probe_webhook_failures_total = Counter(
+    "staging_prometheus_probe_webhook_failures_total",
+    "Number of times the staging Prometheus uptime probe failed to "
+    "deliver its dependency-unavailable notification to the drill-channel "
+    "webhook.",
+)
+
 # External liveness signal for the routing-check heartbeat watchdog.
 # The watchdog (``check_canary_routing_check_heartbeat``) protects the
 # two routing-check Beat entries from going silent, but the watchdog is

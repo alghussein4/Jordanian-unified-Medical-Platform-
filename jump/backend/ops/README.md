@@ -736,6 +736,72 @@ and how to **re-point the scraper** — lives in
 [`runbooks/audit-trail-failures.md`](./runbooks/audit-trail-failures.md#metrics-scraper-not-checking-in),
 which the alerts' `runbook` annotations point at.
 
+### Staging Prometheus uptime probe
+
+The nightly canary's "scrape target down" pre-check
+(`_check_scrape_target_health`) proves Prometheus is *scraping the
+metrics endpoint* — but it only runs at the canary cadence (nightly).
+If staging Prometheus **itself** (the server, not the scrape target)
+goes down between canary runs, nothing notices until the next
+03:17 / 04:17 UTC run, up to 24 hours later. That gap is especially
+dangerous because a dead Prometheus silences the *entire*
+scrape-based escalation stack at once: every counter the alert rules
+depend on (`audit_record_failures_total`, the
+`*_webhook_failures_total` fallbacks, the
+`routing_check_heartbeat_watchdog_runs_total` liveness counter) stops
+being collected, so a real audit-alert or canary regression during
+that window would not page.
+
+To close that gap, `apps.common.tasks.probe_staging_prometheus` runs
+on its own Beat schedule every **5 minutes** (registered in
+`jump/settings_staging.py` as `staging-prometheus-probe`, independent
+of the Alertmanager probe and the canaries on purpose):
+
+- Runs three escalating checks against the staging Prometheus
+  (`STAGING_PROMETHEUS_URL`, the same base URL the canary's
+  scrape-target check uses), each naming a **distinct symptom** so the
+  escalation points ops at the actual problem:
+  1. `GET /-/healthy` — the Prometheus *process* is alive enough to
+     serve HTTP (distinct from the canary's `up{job=...}` query, which
+     proves the *target* is being scraped). A network error / non-2xx
+     here means Prometheus is unreachable or crashed.
+  2. `GET /-/ready` — Prometheus is ready to serve traffic. A failure
+     here while `/-/healthy` passes means Prometheus is up but **NOT
+     READY** (typically WAL replay or a long compaction), during which
+     rule evaluation is suspended — the alerting stack is blind even
+     though the process is up.
+  3. `GET /api/v1/query?query=vector(1)` returning a `success` status —
+     the **query engine / TSDB** can actually answer queries. A
+     Prometheus that passes both health endpoints but errors on a
+     trivial query (wedged TSDB, corrupt block) evaluates no rules
+     either. The required 3 consecutive failures (~15 min) keep a brief
+     startup WAL replay from tripping the probe while still catching a
+     stuck one.
+- Tracks consecutive failures in the shared Django cache (Redis), so
+  the streak survives Celery worker restarts.
+- After `STAGING_PROMETHEUS_PROBE_FAILURE_THRESHOLD` consecutive
+  failures (default `3` → ~15 minutes of sustained outage at the
+  5-minute cadence) posts a distinct **"Staging Prometheus dependency
+  UNAVAILABLE"** message to the drill channel — worded differently
+  from the Alertmanager-probe / canary / routing-check messages so
+  on-call can tell "Prometheus is down" apart from "Alertmanager is
+  down" / "rule fired late" / "routing regressed".
+- Re-posts every additional `STAGING_PROMETHEUS_PROBE_FAILURE_THRESHOLD`
+  consecutive failures (bounded volume during a multi-day outage) and
+  resets the streak on the first successful probe.
+- Bumps `staging_prometheus_probe_webhook_failures_total` on
+  drill-channel POST errors. Note this counter is scraped *by
+  Prometheus*, so during a real Prometheus outage it is only useful to
+  a remote-write / federated long-term store — the breadcrumb for the
+  worst-case correlated "Prometheus down AND drill webhook broken"
+  outage.
+
+Override `STAGING_PROMETHEUS_PROBE_FAILURE_THRESHOLD` in the staging
+environment to tune the noise/latency tradeoff. As with the
+Alertmanager probe, pausing the canary Beat entries does NOT pause
+this probe; suppress it during a known maintenance window by pausing
+its Beat entry (log it in `drill_log.md`) or raising the threshold.
+
 ## Auth note
 
 `/api/v1/metrics` requires a bearer `METRICS_SCRAPE_TOKEN` for any

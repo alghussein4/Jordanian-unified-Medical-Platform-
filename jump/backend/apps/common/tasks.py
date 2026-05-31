@@ -56,6 +56,7 @@ from apps.common.metrics import (
     audit_canary_webhook_failures_total,
     routing_check_heartbeat_watchdog_runs_total,
     staging_alertmanager_probe_webhook_failures_total,
+    staging_prometheus_probe_webhook_failures_total,
 )
 from django.core.cache import cache
 
@@ -1417,6 +1418,267 @@ def probe_staging_alertmanager() -> str:
         )
         return f"ok:recovered:streak={prior_streak}"
     logger.info("staging Alertmanager probe ok (streak reset)")
+    return "ok"
+
+
+# ── Staging Prometheus uptime probe ───────────────────────────────────────
+# The nightly canary's ``_check_scrape_target_health`` pre-check proves
+# Prometheus is *scraping the metrics endpoint* — but it only runs at the
+# canary cadence (nightly). If staging Prometheus itself (the server, not
+# the scrape target) goes down between canary runs, nothing notices until
+# the next 03:17 / 04:17 UTC run, up to 24 hours later. Meanwhile the
+# whole scrape-based escalation stack is blind: every counter the rules
+# depend on (audit_record_failures_total, the *_webhook_failures_total
+# fallbacks, the watchdog liveness counter) stops being collected, so a
+# dead Prometheus silences ALL of them at once.
+#
+# This probe mirrors ``probe_staging_alertmanager`` exactly — short Beat
+# cadence, consecutive-failure streak in the shared Django cache (so it
+# survives worker restarts), escalate-after-threshold with bounded
+# re-posting — but points at Prometheus' ``/-/healthy`` liveness endpoint
+# and posts a Prometheus-specific message so on-call can tell "Prometheus
+# is down" apart from "Alertmanager is down" / "rule fired late" /
+# "routing regressed".
+#
+# Independent of the Alertmanager probe and the canaries on purpose: a
+# dead Prometheus and a dead Alertmanager are distinct outages with
+# distinct fixes, and conflating them is exactly the ambiguity these
+# dedicated probes exist to remove.
+
+_PROMETHEUS_PROBE_FAILURE_STREAK_CACHE_KEY = (
+    "staging_prometheus_probe:consecutive_failures"
+)
+# Same TTL rationale as the Alertmanager probe streak: long enough that a
+# streak survives the probe cadence under cache pressure, short enough
+# that an abandoned streak (Beat entry removed) eventually clears itself.
+_PROMETHEUS_PROBE_STREAK_TTL_SECONDS = 7 * 24 * 60 * 60
+
+
+def _prometheus_probe_failure_threshold() -> int:
+    """Consecutive-failure count before the Prometheus probe escalates.
+
+    Configurable via ``STAGING_PROMETHEUS_PROBE_FAILURE_THRESHOLD`` in
+    the staging settings module. Defaults to 3 so that a probe run every
+    5 minutes only escalates after ~15 minutes of sustained
+    unavailability — within minutes of a real outage (the whole point of
+    this probe vs. the up-to-24h canary gap) while still riding out a
+    single-run network blip.
+    """
+    raw = getattr(settings, "STAGING_PROMETHEUS_PROBE_FAILURE_THRESHOLD", 3)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = 3
+    return max(1, value)
+
+
+def _http_get_prometheus(url: str) -> bytes:
+    """GET a Prometheus URL and return the raw body. Raises on failure.
+
+    ``urllib`` raises ``urllib.error.HTTPError`` (a ``URLError``
+    subclass) for non-2xx responses, so a 503 surfaces as a failure
+    here rather than being mistaken for success.
+    """
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return resp.read()
+
+
+def _probe_prometheus_health() -> None:
+    """Probe staging Prometheus liveness, readiness, and query engine.
+
+    Raises on any failure. Three escalating checks run in order, each
+    naming a DISTINCT symptom so the drill-channel escalation points
+    ops at the actual problem rather than a generic "unreachable":
+
+    1. ``GET /-/healthy`` — the Prometheus *process* is alive enough to
+       serve HTTP. A network error / non-2xx here means Prometheus is
+       unreachable or crashed. (vs. the canary's
+       ``_check_scrape_target_health``, which queries ``up{job=...}`` to
+       prove the metrics *target* is being scraped — a different thing.)
+    2. ``GET /-/ready`` — Prometheus is ready to serve traffic. A
+       failure here while ``/-/healthy`` passes means Prometheus is up
+       but NOT READY — typically replaying its WAL or doing a long
+       compaction — during which rule evaluation is suspended, so the
+       alerting stack is just as blind as if the process were down.
+    3. ``GET /api/v1/query?query=vector(1)`` returning a success status
+       — the query engine / TSDB can actually answer queries. A
+       Prometheus that passes both health endpoints but errors on a
+       trivial query (wedged TSDB, corrupt block) evaluates no rules
+       either, so this half-up state must escalate too.
+
+    The readiness and query failures are wrapped in ``RuntimeError``
+    with a symptom string so the escalation message names the specific
+    failure mode; a bare liveness failure is left to propagate
+    unwrapped because its own ``URLError`` already reads as
+    "unreachable / crashed".
+    """
+    base = _prometheus_base_url()
+    if not base:
+        raise RuntimeError(
+            "STAGING_PROMETHEUS_URL is not configured; the uptime probe "
+            "cannot reach Prometheus."
+        )
+    base = base.rstrip("/")
+
+    # 1. Liveness. A bare URLError/HTTPError here already reads as
+    # "unreachable / crashed"; let it propagate unwrapped.
+    _http_get_prometheus(base + "/-/healthy")
+
+    # 2. Readiness. Translate a failure into an explicit "up but not
+    # ready" symptom — the most common half-up state and the one most
+    # likely to be misread as healthy.
+    try:
+        _http_get_prometheus(base + "/-/ready")
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError(
+            f"Prometheus is alive (/-/healthy OK) but NOT READY "
+            f"(/-/ready failed: {exc!r}); it is likely replaying its WAL "
+            f"or compacting, during which rule evaluation is suspended — "
+            f"the alerting stack is blind even though the process is up."
+        ) from exc
+
+    # 3. Query engine / TSDB. Prove Prometheus can answer a trivial
+    # query; a wedged TSDB passes both health endpoints but evaluates
+    # no rules.
+    query_url = base + "/api/v1/query?" + urllib.parse.urlencode(
+        {"query": "vector(1)"}
+    )
+    try:
+        raw = _http_get_prometheus(query_url)
+        payload = json.loads(raw.decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        raise RuntimeError(
+            f"Prometheus is alive and ready but its QUERY ENGINE is not "
+            f"answering (GET /api/v1/query?query=vector(1) failed: "
+            f"{exc!r}); a wedged TSDB / corrupt block evaluates no alert "
+            f"rules even though both health endpoints pass."
+        ) from exc
+    if not isinstance(payload, dict) or payload.get("status") != "success":
+        raise RuntimeError(
+            f"Prometheus query engine returned a non-success response to "
+            f"vector(1): {payload!r}; the TSDB / query path is unhealthy "
+            f"so rule evaluation cannot be trusted."
+        )
+
+
+def _post_prometheus_probe_failure(
+    streak: int, threshold: int, last_error: str
+) -> None:
+    """POST the distinct "Prometheus dependency unavailable" message.
+
+    Deliberately worded differently from the Alertmanager-probe, canary,
+    and routing-check messages so an on-call lead skimming the drill
+    channel can tell at a glance that *Prometheus itself* is down — a
+    distinct failure mode that silences the entire scrape-based
+    escalation stack (every counter the rules depend on stops being
+    collected) rather than just one alert path.
+
+    Bumps ``staging_prometheus_probe_webhook_failures_total`` on webhook
+    delivery error so a correlated "Prometheus down AND drill webhook
+    broken" outage still leaves a breadcrumb a remote-write / federated
+    long-term store can see.
+    """
+    base = (_prometheus_base_url() or "").rstrip("/")
+    link = base if base else "(STAGING_PROMETHEUS_URL unset)"
+    message = (
+        f":rotating_light: Staging Prometheus dependency UNAVAILABLE "
+        f"(liveness/readiness/query probe failed {streak} consecutive "
+        f"probes, threshold={threshold}).\n"
+        f"Last error: {last_error}\n"
+        f"Staging Prometheus: {link}\n"
+        f"This is NOT a canary / routing / Alertmanager regression — the "
+        f"probe found PROMETHEUS itself unhealthy (unreachable, up but "
+        f"not ready, or unable to answer queries — see 'Last error' "
+        f"above for which). In any of those states the entire "
+        f"scrape-based escalation stack is blind: audit_record_failures_total "
+        f"and the *_webhook_failures_total fallback counters stop being "
+        f"collected and no alert rules evaluate, so a real audit-alert "
+        f"or canary regression during this window will NOT page. The "
+        f"nightly canary's own 'scrape target down' pre-check would not "
+        f"catch this until its next 03:17/04:17 UTC run. Investigate "
+        f"network / cert / process / TSDB state of staging Prometheus "
+        f"now. See ops/README.md → 'Staging Prometheus uptime probe'."
+    )
+    logger.error(
+        "staging Prometheus probe FAILED %d consecutive times "
+        "(threshold=%d): %s", streak, threshold, last_error,
+    )
+    webhook = _drill_webhook_url()
+    if not webhook:
+        logger.error(
+            "Staging Prometheus probe streak crossed threshold but "
+            "STAGING_DRILL_WEBHOOK_URL is unset; message would have "
+            "been: %s", message,
+        )
+        return
+    body = json.dumps({"text": message}).encode("utf-8")
+    req = urllib.request.Request(
+        webhook,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
+    except (urllib.error.URLError, TimeoutError) as exc:
+        staging_prometheus_probe_webhook_failures_total.inc()
+        logger.exception(
+            "Failed to post staging Prometheus probe failure to drill "
+            "channel; incremented "
+            "staging_prometheus_probe_webhook_failures_total so a "
+            "remote-write / federated store still surfaces this outage: "
+            "%s", exc,
+        )
+
+
+@shared_task(name="apps.common.tasks.probe_staging_prometheus")
+def probe_staging_prometheus() -> str:
+    """Probe staging Prometheus and escalate after sustained outages.
+
+    Runs on a short cadence (see Beat schedule in
+    ``jump/settings_staging.py``). Tracks consecutive failures in the
+    Django cache so the streak survives Celery worker restarts. Posts a
+    distinct dependency-unavailable message to the drill channel only
+    after ``STAGING_PROMETHEUS_PROBE_FAILURE_THRESHOLD`` consecutive
+    failures, then re-posts every additional threshold-worth of
+    consecutive failures so a multi-day outage produces a steady
+    low-volume signal rather than a per-run flood.
+
+    On any successful probe the streak resets to zero.
+    """
+    threshold = _prometheus_probe_failure_threshold()
+    try:
+        _probe_prometheus_health()
+    except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError) as exc:
+        # ``cache.incr`` requires the key to already exist; seed it on
+        # the first failure of a streak.
+        try:
+            streak = cache.incr(_PROMETHEUS_PROBE_FAILURE_STREAK_CACHE_KEY)
+        except ValueError:
+            streak = 1
+            cache.set(
+                _PROMETHEUS_PROBE_FAILURE_STREAK_CACHE_KEY,
+                streak,
+                _PROMETHEUS_PROBE_STREAK_TTL_SECONDS,
+            )
+        logger.warning(
+            "staging Prometheus probe failed (streak=%d, threshold=%d): %s",
+            streak, threshold, exc,
+        )
+        # Post when first crossing the threshold, then once every
+        # ``threshold`` consecutive failures after that. With cadence=5m
+        # and threshold=3 that is one post at ~15m of outage, then
+        # another at ~30m, ~45m, etc. — bounded volume regardless of how
+        # long Prometheus stays down.
+        if streak >= threshold and streak % threshold == 0:
+            _post_prometheus_probe_failure(streak, threshold, repr(exc))
+            return f"failed:posted:streak={streak}"
+        return f"failed:streak={streak}"
+
+    cache.delete(_PROMETHEUS_PROBE_FAILURE_STREAK_CACHE_KEY)
+    logger.info("staging Prometheus probe ok (streak reset)")
     return "ok"
 
 
