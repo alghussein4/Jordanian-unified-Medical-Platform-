@@ -19,7 +19,7 @@ def record(request, action: str, entity_type: str, entity_id, *, before=None, af
     try:
         ip = ""
         if request is not None:
-            ip = request.META.get("HTTP_X_FORWARDED_FOR", "") or request.META.get("REMOTE_ADDR", "")
+            ip = request.META.get("REMOTE_ADDR", "")
         AuditEntry.objects.create(
             actor_user=getattr(request, "user", None) if request and getattr(request, "user", None) and request.user.is_authenticated else None,
             action=action,
