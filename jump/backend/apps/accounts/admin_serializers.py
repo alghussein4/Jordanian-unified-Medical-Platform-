@@ -22,6 +22,7 @@ class UserAdminListSerializer(serializers.ModelSerializer):
         fields = (
             "id",
             "email",
+            "username",
             "full_name",
             "role",
             "hospital",

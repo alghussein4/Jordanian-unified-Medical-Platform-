@@ -5,25 +5,17 @@ import axios from "axios";
 import { useAuth } from "../../lib/auth";
 import { useT } from "../../lib/i18n";
 import { Icon } from "../../components/Icons";
+import { HeroCarousel } from "../../components/HeroCarousel";
 
-const ROLES = [
-  { role: "DOCTOR",   titleKey: "landing_role_doctor",  subKey: "landing_role_doctor_sub",  email: "ahmad.nabulsi@jump.jo",   icon: Icon.Heart },
-  { role: "LAB_TECH", titleKey: "landing_role_lab",     subKey: "landing_role_lab_sub",     email: "nour.saleh@jump.jo",      icon: Icon.Beaker },
-  { role: "MOH",      titleKey: "landing_role_moh",     subKey: "landing_role_moh_sub",     email: "coordinator.moh@jump.jo", icon: Icon.Globe },
-  { role: "PATIENT",  titleKey: "landing_role_patient", subKey: "landing_role_patient_sub", email: "patient@jump.jo",         icon: Icon.Donor },
-];
-
-const DEMO_PASSWORD = "JumpDemo!2026";
 const APP_VERSION = "v2.4.1 · 2026";
 
 export default function Landing() {
   const { user, login } = useAuth();
-  const { t, lang, setLang: _setLang } = useT();
+  const { t, lang } = useT();
   const nav = useNavigate();
 
-  const [role, setRole] = useState("DOCTOR");
-  const [email, setEmail] = useState(ROLES[0].email);
-  const [password, setPassword] = useState(DEMO_PASSWORD);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
   const [showPwd, setShowPwd] = useState(false);
   const [err, setErr] = useState("");
@@ -63,13 +55,6 @@ export default function Landing() {
     else if (user.role === "PATIENT") nav("/app/patient/dashboard", { replace: true });
     else nav("/app/dashboard", { replace: true });
   }, [user, nav]);
-
-  function pickRole(r) {
-    const item = ROLES.find((x) => x.role === r);
-    setRole(r);
-    setEmail(item.email);
-    setErr("");
-  }
 
   async function submit(e) {
     e.preventDefault();
@@ -162,6 +147,10 @@ export default function Landing() {
               <Stat value={fmtNumber(stats.active_users_count)} label={t("landing_stat_active_users")} />
             </div>
 
+            <div className="mt-8">
+              <HeroCarousel />
+            </div>
+
             <div className="mt-8 flex flex-wrap gap-3">
               <a
                 href="#donor-apply"
@@ -194,21 +183,9 @@ export default function Landing() {
               <h2 className="display text-2xl md:text-3xl font-bold flex items-center gap-2">
                 <Icon.Check /> {t("landing_signin_title")}
               </h2>
-              <p className="text-muted text-sm mt-1">{t("landing_signin_as")}</p>
-
-              <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {ROLES.map((r) => (
-                  <RoleCard
-                    key={r.role}
-                    selected={role === r.role}
-                    onClick={() => pickRole(r.role)}
-                    icon={r.icon}
-                    title={t(r.titleKey)}
-                    sub={t(r.subKey)}
-                    email={r.email}
-                  />
-                ))}
-              </div>
+              <p className="text-muted text-sm mt-1">
+                {t("landing_signin_sub", "Sign in with your platform credentials.")}
+              </p>
 
               <div className="mt-5">
                 <label className="text-[0.7rem] uppercase tracking-widest text-muted">
@@ -279,6 +256,16 @@ export default function Landing() {
                 <Icon.Check />
                 {loading ? t("loading") : t("landing_signin_btn")}
               </button>
+
+              <p className="mt-4 text-center text-sm text-muted">
+                {t("landing_no_account", "Don't have an account?")}{" "}
+                <Link
+                  to="/signup"
+                  className="font-semibold text-[var(--color-primary)] hover:underline"
+                >
+                  {t("landing_create_account", "Create account")}
+                </Link>
+              </p>
             </form>
           </div>
 
@@ -433,33 +420,6 @@ function Stat({ value, label }) {
         {label}
       </p>
     </div>
-  );
-}
-
-function RoleCard({ selected, onClick, icon: IconCmp, title, sub, email }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`rounded-2xl border p-3 text-center transition flex flex-col items-center gap-1.5 ${
-        selected
-          ? "border-[var(--color-primary)] bg-[color-mix(in_oklch,var(--color-primary)_14%,var(--color-surface))]"
-          : "border-border hover:bg-elevated"
-      }`}
-    >
-      <span
-        className={`rounded-xl p-2 border ${
-          selected
-            ? "bg-[var(--color-primary)] text-[var(--color-primary-fg)] border-transparent"
-            : "bg-elevated text-muted border-border"
-        }`}
-      >
-        <IconCmp />
-      </span>
-      <span className="text-sm font-semibold leading-tight">{title}</span>
-      <span className="text-[0.65rem] text-muted leading-tight">{sub}</span>
-      <span className="text-[0.6rem] mono text-muted leading-tight break-all">{email}</span>
-    </button>
   );
 }
 

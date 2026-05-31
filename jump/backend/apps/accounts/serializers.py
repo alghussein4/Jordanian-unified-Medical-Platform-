@@ -28,7 +28,7 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ("id", "email", "full_name", "role", "hospital", "moh_id", "created_at")
+        fields = ("id", "email", "username", "full_name", "role", "hospital", "moh_id", "created_at")
 
 
 class JumpTokenObtainPairSerializer(TokenObtainPairSerializer):

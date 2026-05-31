@@ -79,6 +79,10 @@ HOSPITAL_STAFF_ROLES = {
 class User(AbstractBaseUser, PermissionsMixin):
     email = models.EmailField(unique=True)
     full_name = models.CharField(max_length=200)
+    # Auto-generated display handle (FirstnameLastinitial, conflict-suffixed).
+    # Login remains email-based; this is informational only. Nullable so the
+    # uniqueness constraint tolerates legacy rows until backfilled.
+    username = models.CharField(max_length=40, unique=True, null=True, blank=True)
     # max_length 32 accommodates HOSPITAL_COORDINATOR (20 chars) + headroom.
     role = models.CharField(max_length=32, choices=ROLE_CHOICES, default="DOCTOR")
     hospital = models.ForeignKey(
@@ -93,6 +97,13 @@ class User(AbstractBaseUser, PermissionsMixin):
     REQUIRED_FIELDS = ["full_name"]
 
     objects = UserManager()
+
+    def save(self, *args, **kwargs):
+        if not self.username and self.full_name:
+            from .utils import generate_unique_username
+
+            self.username = generate_unique_username(self.full_name)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.email
