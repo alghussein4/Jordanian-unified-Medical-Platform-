@@ -608,6 +608,72 @@ webhook (the same receiver the manual `test matching tree` step
 above confirms). Without it the check fails closed and posts to the
 drill channel.
 
+### Metrics-scrape deadman canary — `run_metrics_scrape_canary`
+
+The two canaries above prove the *audit-emission* alerts
+(`AuditRecordFailuresWarning` / `AuditRecordFailuresPage`) fire. They
+all assume Prometheus is actually scraping `/api/v1/metrics` — if the
+scrape itself silently breaks, every audit alert turns into "no data"
+and a real audit-trail outage goes unseen. `MetricsScrapeFailing`
+(`max_over_time(up{job="jump-backend-audit-metrics"}[15m]) == 0`,
+`severity="warning"`) is the deadman for exactly that. This canary
+proves the deadman still fires.
+
+It works by deliberately failing the staging scrape:
+
+1. **Pre-arm health check** — if `STAGING_PROMETHEUS_URL` is set, it
+   first confirms `up{job="jump-backend-audit-metrics"} == 1`. If the
+   target is already down, a real scrape outage may be in progress, so
+   it refuses to arm (firing would corrupt the attribution) and posts a
+   fail-fast message naming the job. Skipped when the URL is unset.
+2. **Arm the failure injection** — sets a short-lived flag in the
+   shared cache. While that flag is armed AND
+   `METRICS_SCRAPE_CANARY_ENABLED` is true, `MetricsView` returns the
+   same `404` a bad `METRICS_SCRAPE_TOKEN` produces, so Prometheus sees
+   `up == 0`. The flag carries a bounded TTL (appear deadline + buffer)
+   so a hard crash mid-run self-heals; the task also disarms in a
+   `finally` so any normal exit restores the scrape immediately. See
+   [`apps/common/scrape_canary.py`](../apps/common/scrape_canary.py).
+3. **Assert it fires** — polls Alertmanager for an active
+   `MetricsScrapeFailing` and checks `severity="warning"`.
+4. **Restore the scrape and assert it resolves** — disarms, then polls
+   until the alert clears (the next successful scrape sets `up == 1`).
+
+Pass criteria:
+
+- Alert appears within **~20 minutes** of arming (the 15m
+  `max_over_time` window must age out the last good sample, plus
+  Prometheus' 30s eval cadence + a scrape interval of jitter). The
+  exact budget is mirrored from the rule's window + `for:` so a rule
+  retune flows through automatically — `MetricsScrapeRuleConformanceTests`
+  guards the arithmetic.
+- Alert payload label `severity="warning"`.
+- Alert resolves within **5 minutes** of the scrape being restored.
+
+**Why no routing carve-out is needed (unlike the page canary):**
+`MetricsScrapeFailing` is `severity="warning"`, which routes to the
+drill channel the same way the audit warning alert does — it never
+touches the on-call pager — so arming it carries no paging risk and
+needs no `action`-label route. The failure injection is the only
+sensitive part, and it is gated behind `METRICS_SCRAPE_CANARY_ENABLED`
+(defaulted on only in the staging overlay; the base settings module
+never defines it, so prod `MetricsView` never even reads the cache
+flag).
+
+**Scheduling:** the `metrics-scrape-canary` Beat entry runs at
+**05:17 UTC**, an hour after the page canary's 04:17 run. While it runs
+it deliberately **blinds the staging audit scrape** for the window —
+that is the point, and the deadman firing announces it — so it must not
+overlap the audit canaries, whose emission assertions would be
+invalidated by a blinded scrape. To pause it, comment out the Beat
+entry; do **not** merely unset `METRICS_SCRAPE_CANARY_ENABLED`, because
+a scheduled run with the injection disabled fails loudly to the drill
+channel by design (so a half-configured deployment is never silently a
+no-op).
+
+A failure here is logged as a `canary failure follow-up` entry in
+[`drill_log.md`](./drill_log.md), same as the audit canaries.
+
 ### Failure handling (both canaries)
 
 If any assertion fails the task posts to the on-call drill channel

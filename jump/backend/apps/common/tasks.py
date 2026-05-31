@@ -58,6 +58,7 @@ from apps.common.metrics import (
     staging_alertmanager_probe_webhook_failures_total,
     staging_prometheus_probe_webhook_failures_total,
 )
+from apps.common.scrape_canary import arm_scrape_failure, disarm_scrape_failure
 from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,17 @@ _RATE_WINDOW_RE = re.compile(r"\brate\s*\(\s*[^)\[]+\[\s*(\d+[smhd])\s*\]\s*\)")
 # above the threshold; a silent threshold bump (e.g. ``> 0.1`` →
 # ``> 1.0``) is exactly the drift this catches.
 _THRESHOLD_RE = re.compile(r">\s*(\d+(?:\.\d+)?)\s*$")
+# Pulls the lookback window out of a range-vector deadman expression
+# like ``max_over_time(up{...}[15m]) == 0``. The metrics-scrape deadman
+# rule the scrape canary mirrors has no ``rate()`` and no numeric
+# threshold; its only tunable is this window, which sizes how long a
+# scrape must stay down before the alert fires (and therefore how long
+# the canary must hold the scrape failed before asserting).
+_RANGE_WINDOW_RE = re.compile(r"\[\s*(\d+[smhd])\s*\]")
+# Pulls the ``job="..."`` selector out of an ``up{job="..."}`` deadman
+# expression so the scrape canary's pre-arm health check queries the
+# exact job the rule fires on rather than a hand-maintained copy.
+_UP_JOB_RE = re.compile(r'\bjob\s*=\s*"([^"]+)"')
 
 
 def _parse_prom_duration(raw: str) -> int:
@@ -381,6 +393,175 @@ CANARY_ACTION = _WARNING_CANARY.action
 CANARY_ENTITY_TYPE = _WARNING_CANARY.entity_type
 
 
+# ── Metrics-scrape deadman canary ─────────────────────────────────────────
+# The audit canaries above prove the *audit-emission* alerts fire. This
+# separate canary proves the *scrape deadman* alert (MetricsScrapeFailing)
+# fires — i.e. that "the scraper itself broke" is loud, not silent. The
+# scrape deadman rule has a fundamentally different shape from the audit
+# rules (it watches Prometheus' synthetic ``up`` series with
+# ``max_over_time(up{...}[15m]) == 0``, with no ``rate()`` and no numeric
+# threshold), so it needs its own spec/loader rather than reusing
+# ``_RuleSpec``/``_load_rule_spec``.
+
+
+@dataclasses.dataclass(frozen=True)
+class _ScrapeRuleSpec:
+    """Subset of a scrape-deadman alert rule the scrape canary depends on."""
+
+    alert_name: str
+    severity: str
+    for_seconds: int
+    window_seconds: int
+    job: str
+    labels: dict[str, str]
+
+
+def _load_scrape_rule_spec(
+    alert_name: str, *, path: Path = RULE_FILE_PATH
+) -> _ScrapeRuleSpec:
+    """Read ``audit_alerts.yml`` and return the named scrape-deadman rule.
+
+    Like :func:`_load_rule_spec` but for the ``up``-based deadman rules:
+    instead of a ``rate(...[window]) > threshold`` shape it expects a
+    range-vector window (``...[15m]``) and an ``up{job="..."}`` selector,
+    and extracts the lookback window + scrape job the canary needs.
+
+    Raises ``RuntimeError`` at import time if the rule is missing or no
+    longer parseable — the canary cannot mirror a rule it cannot read.
+    """
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Metrics-scrape canary cannot read its source-of-truth rule "
+            f"file at {path}: {exc}"
+        ) from exc
+
+    for group in (doc or {}).get("groups", []) or []:
+        for rule in group.get("rules", []) or []:
+            if rule.get("alert") != alert_name:
+                continue
+            labels = dict(rule.get("labels") or {})
+            severity = labels.get("severity")
+            for_raw = rule.get("for")
+            expr = rule.get("expr") or ""
+            if not severity or for_raw is None or not expr:
+                raise RuntimeError(
+                    f"Rule {alert_name!r} in {path} is missing one of the "
+                    f"fields the scrape canary needs (severity label, "
+                    f"`for:`, `expr:`)."
+                )
+            window_match = _RANGE_WINDOW_RE.search(expr)
+            if not window_match:
+                raise RuntimeError(
+                    f"Rule {alert_name!r} expression has no `[N]` range "
+                    f"window the scrape canary can mirror: {expr!r}."
+                )
+            job_match = _UP_JOB_RE.search(expr)
+            if not job_match:
+                raise RuntimeError(
+                    f"Rule {alert_name!r} expression has no `job=\"...\"` "
+                    f"selector the scrape canary can target: {expr!r}."
+                )
+            return _ScrapeRuleSpec(
+                alert_name=alert_name,
+                severity=severity,
+                for_seconds=_parse_prom_duration(for_raw),
+                window_seconds=_parse_prom_duration(window_match.group(1)),
+                job=job_match.group(1),
+                labels=labels,
+            )
+    raise RuntimeError(
+        f"Rule {alert_name!r} not found in {path}; the scrape canary "
+        f"cannot verify an alert that does not exist. If the rule was "
+        f"renamed, update apps.common.tasks to mirror the new name."
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class _ScrapeCanarySpec:
+    """Parameterised metrics-scrape canary configuration.
+
+    ``alert_name``, ``severity``, ``for_seconds``, ``window_seconds`` and
+    ``job`` are mirrored from the Prometheus rule file at module load (see
+    ``_build_scrape_canary_spec``) so retuning the rule flows through to
+    the canary's deadlines automatically. Only the safety margins live on
+    the spec itself.
+    """
+
+    alert_name: str
+    severity: str
+    # Mirrored from the rule. Drift here is what the conformance tests in
+    # ``test_metrics_scrape_canary`` exist to catch.
+    for_seconds: int
+    window_seconds: int
+    job: str
+    # Extra wall-clock budget on top of ``window + for`` to absorb the
+    # time the last good ``up`` sample needs to age out of the
+    # ``max_over_time`` window plus Prometheus' 30s evaluation cadence
+    # and one scrape interval of jitter.
+    appear_safety_seconds: int
+    # Wall-clock budget for the alert to resolve once the scrape is
+    # restored. ``max_over_time(up[window]) == 0`` becomes non-zero the
+    # moment a single successful scrape lands, so this only needs to
+    # cover a scrape interval + eval cadence.
+    resolve_deadline_seconds: int
+    # Extra time the failure injection stays armed beyond the appear
+    # deadline, as a backstop so a slow Alertmanager poll cannot let the
+    # injection lapse mid-assertion. The TTL is the auto-heal ceiling if
+    # the task crashes before disarming.
+    arm_buffer_seconds: int = 2 * 60
+
+    @property
+    def appear_deadline_seconds(self) -> int:
+        """Wall-clock budget for the alert to appear, anchored to arming."""
+        return self.window_seconds + self.for_seconds + self.appear_safety_seconds
+
+    @property
+    def arm_ttl_seconds(self) -> int:
+        """How long the failure injection self-heals after, worst case."""
+        return self.appear_deadline_seconds + self.arm_buffer_seconds
+
+
+def _build_scrape_canary_spec(
+    *,
+    rule_alert_name: str,
+    appear_safety_seconds: int,
+    resolve_deadline_seconds: int,
+) -> _ScrapeCanarySpec:
+    rule = _load_scrape_rule_spec(rule_alert_name)
+    return _ScrapeCanarySpec(
+        alert_name=rule.alert_name,
+        severity=rule.severity,
+        for_seconds=rule.for_seconds,
+        window_seconds=rule.window_seconds,
+        job=rule.job,
+        appear_safety_seconds=appear_safety_seconds,
+        resolve_deadline_seconds=resolve_deadline_seconds,
+    )
+
+
+# MetricsScrapeFailing: ``max_over_time(up{job="..."}[15m]) == 0 for: 0m``.
+# The alert can only fire once the LAST successful scrape ages out of the
+# 15m window, so the appear budget is ``window + for`` plus headroom for
+# Prometheus' 30s group eval cadence and one scrape interval of jitter.
+# 5 min of headroom keeps the total appear budget at ~20m (the top of the
+# "~15-20m" target) without tolerating a real window/`for:` widening.
+_METRICS_SCRAPE_CANARY = _build_scrape_canary_spec(
+    rule_alert_name="MetricsScrapeFailing",
+    appear_safety_seconds=5 * 60,
+    # Once disarmed, the next successful scrape sets up=1 and clears the
+    # alert within a scrape interval + eval cadence; 5 min is generous.
+    resolve_deadline_seconds=5 * 60,
+)
+
+# Public aliases mirrored from the rule file so tests reference one place.
+SCRAPE_CANARY_ALERT_NAME = _METRICS_SCRAPE_CANARY.alert_name
+SCRAPE_CANARY_SEVERITY = _METRICS_SCRAPE_CANARY.severity
+SCRAPE_CANARY_JOB = _METRICS_SCRAPE_CANARY.job
+
+
 def _alertmanager_base_url() -> str | None:
     return getattr(settings, "STAGING_ALERTMANAGER_URL", None)
 
@@ -637,6 +818,24 @@ def _match_canary_alert(
     return None
 
 
+def _match_scrape_alert(
+    alerts: list[dict[str, Any]], spec: "_ScrapeCanarySpec"
+) -> dict[str, Any] | None:
+    """Match the scrape-deadman alert by name.
+
+    Unlike the audit canary, the scrape deadman fires on Prometheus'
+    synthetic ``up`` series and carries no ``action``/``entity_type``
+    label the canary controls, so it is matched on ``alertname`` alone
+    (the severity assertion happens afterwards in the run body, where a
+    mismatch is reported as a distinct ``bad_labels`` failure).
+    """
+    for alert in alerts:
+        labels = alert.get("labels") or {}
+        if labels.get("alertname") == spec.alert_name:
+            return alert
+    return None
+
+
 def _post_drill_channel(spec: _CanarySpec, message: str) -> None:
     """Best-effort POST to the staging drill channel webhook.
 
@@ -709,10 +908,11 @@ def _report_failure(spec: _CanarySpec, assertion: str) -> None:
 def _poll_until(
     deadline_seconds: int,
     predicate,
-    spec: _CanarySpec,
+    spec,
     *,
     poll_interval: int = _POLL_INTERVAL_SECONDS,
     early_abort=None,
+    matcher=_match_canary_alert,
 ) -> tuple[bool, dict[str, Any] | None, str | None]:
     """Poll Alertmanager until ``predicate(matched_alert)`` is truthy or the
     deadline elapses.
@@ -734,9 +934,9 @@ def _poll_until(
     while True:
         try:
             alerts = _fetch_active_alerts()
-            last = _match_canary_alert(alerts, spec)
+            last = matcher(alerts, spec)
         except (urllib.error.URLError, TimeoutError, RuntimeError) as exc:
-            logger.warning("audit canary: Alertmanager poll failed: %s", exc)
+            logger.warning("canary: Alertmanager poll failed: %s", exc)
             last = None
         if predicate(last):
             return True, last, None
@@ -948,6 +1148,209 @@ def run_audit_alert_page_canary() -> str:
     entry is enabled (see ``ops/README.md`` → "Staging canary").
     """
     return _run_canary(_PAGE_CANARY)
+
+
+# ── Metrics-scrape deadman canary run body ────────────────────────────────
+
+
+def _check_scrape_canary_target_health(spec: _ScrapeCanarySpec) -> tuple[bool, str]:
+    """Confirm the deadman's scrape target is UP before arming.
+
+    The scrape canary deliberately drives ``up{job=spec.job}`` to 0. If
+    the target is ALREADY down when the canary runs, MetricsScrapeFailing
+    may already be firing (or about to) for a real reason; arming on top
+    of that would both muddy a live incident and make the canary's "the
+    failure I injected fired the alert" attribution meaningless. Require
+    ``up == 1`` first.
+
+    Skipped (returns healthy) when ``STAGING_PROMETHEUS_URL`` is unset,
+    matching the audit canary's pre-check behaviour.
+    """
+    base = _prometheus_base_url()
+    if not base:
+        return True, "skipped: STAGING_PROMETHEUS_URL is not configured"
+    selector = f'up{{job="{spec.job}"}}'
+    url = base.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode(
+        {"query": selector}
+    )
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        return False, f"Prometheus unreachable while querying {selector}: {exc!r}"
+    if not isinstance(payload, dict) or payload.get("status") != "success":
+        return False, (
+            f"Prometheus /api/v1/query for {selector} returned a "
+            f"non-success response: {payload!r}"
+        )
+    result = ((payload.get("data") or {}).get("result")) or []
+    up = any(str((s.get("value") or [None, None])[1]) == "1" for s in result)
+    if not up:
+        return False, (
+            f"{selector} is not up==1 (no healthy scrape sample). The "
+            f"deadman target is already down; refusing to arm the canary "
+            f"on top of a possibly-real scrape outage."
+        )
+    return True, f"{selector}=1"
+
+
+def _format_scrape_canary_failure(spec: _ScrapeCanarySpec, assertion: str) -> str:
+    base = (_alertmanager_base_url() or "").rstrip("/")
+    link = f"{base}/#/alerts" if base else "(STAGING_ALERTMANAGER_URL unset)"
+    return (
+        f":rotating_light: Metrics-scrape deadman canary FAILED in staging "
+        f"({spec.alert_name}, severity={spec.severity}).\n"
+        f"Assertion: {assertion}\n"
+        f"Staging Alertmanager: {link}\n"
+        f"This canary deliberately fails the staging /api/v1/metrics scrape "
+        f"to prove {spec.alert_name} still fires; a failure here means the "
+        f"scrape deadman may NOT fire on a real scraper outage and on-call "
+        f"could go blind silently. Run the metrics-scraper drill and log a "
+        f"'canary failure follow-up' entry in jump/backend/ops/drill_log.md."
+    )
+
+
+def _report_scrape_canary_failure(spec: _ScrapeCanarySpec, assertion: str) -> None:
+    logger.error(
+        "metrics-scrape canary assertion failed (%s): %s",
+        spec.alert_name, assertion,
+    )
+    _post_drill_channel(spec, _format_scrape_canary_failure(spec, assertion))
+
+
+def _run_metrics_scrape_canary(spec: _ScrapeCanarySpec) -> str:
+    """Drive a staging scrape failure and assert the deadman fires + resolves.
+
+    Returns a short status string for the Celery result backend.
+    """
+    # Fail fast on misconfiguration — without Alertmanager we cannot
+    # verify anything and would waste the whole appear budget.
+    if not _alertmanager_base_url():
+        _report_scrape_canary_failure(
+            spec,
+            "STAGING_ALERTMANAGER_URL is not configured; the canary cannot "
+            "verify the alert fired. Set it in the staging settings module.",
+        )
+        return "failed:misconfigured"
+
+    # The injection lever (MetricsView returning 404 while the cache flag
+    # is armed) only works when METRICS_SCRAPE_CANARY_ENABLED is set in
+    # the staging overlay. Without it, arming sets a flag MetricsView
+    # ignores, the scrape never fails, and the canary would burn its
+    # whole appear budget for nothing. Fail fast and loud instead.
+    if not getattr(settings, "METRICS_SCRAPE_CANARY_ENABLED", False):
+        _report_scrape_canary_failure(
+            spec,
+            "METRICS_SCRAPE_CANARY_ENABLED is not set, so MetricsView will "
+            "ignore the failure-injection flag and the scrape can never be "
+            "driven down. Enable it in the staging settings overlay before "
+            "scheduling this canary (it is intentionally off in prod).",
+        )
+        return "failed:disabled"
+
+    # Pre-arm health check: the target must currently be UP, otherwise a
+    # real scrape outage is already in progress and arming would corrupt
+    # the attribution. Skipped when STAGING_PROMETHEUS_URL is unset.
+    healthy, detail = _check_scrape_canary_target_health(spec)
+    if not healthy:
+        _report_scrape_canary_failure(
+            spec, f"Pre-arm scrape-health check failed: {detail}"
+        )
+        return "failed:scrape_target_down"
+
+    logger.info(
+        "metrics-scrape canary: arming failure injection for %s "
+        "(job=%s) for up to %ds; appear deadline ~%dm",
+        spec.alert_name, spec.job, spec.arm_ttl_seconds,
+        spec.appear_deadline_seconds // 60,
+    )
+
+    # Arm the failure injection. The appear SLA is anchored here: the
+    # last good scrape was just before this point, so the alert can only
+    # fire once that sample ages out of the rule's lookback window.
+    arm_scrape_failure(spec.arm_ttl_seconds)
+    try:
+        appeared, alert, _ = _poll_until(
+            spec.appear_deadline_seconds,
+            predicate=lambda matched: matched is not None,
+            spec=spec,
+            matcher=_match_scrape_alert,
+        )
+        if not appeared:
+            _report_scrape_canary_failure(
+                spec,
+                f"{spec.alert_name} did not appear in Alertmanager within "
+                f"{spec.appear_deadline_seconds // 60} minutes of arming the "
+                f"scrape failure (job={spec.job!r}). The scrape deadman may "
+                f"not fire on a real scraper outage.",
+            )
+            return "failed:not_fired"
+
+        labels = (alert or {}).get("labels") or {}
+        actual_severity = labels.get("severity")
+        if actual_severity != spec.severity:
+            _report_scrape_canary_failure(
+                spec,
+                f"{spec.alert_name} fired but label severity="
+                f"{actual_severity!r} (expected {spec.severity!r}). A "
+                f"severity drift changes which channel the deadman routes "
+                f"to. Full labels: {labels!r}.",
+            )
+            return "failed:bad_labels"
+    finally:
+        # Always restore the scrape, even on assertion failure or an
+        # exception, so a failed run can never leave staging
+        # /api/v1/metrics 404ing past this task. The armed TTL is only a
+        # backstop for a hard crash that skips this.
+        disarm_scrape_failure()
+
+    # Resolve SLA is anchored to the moment the scrape was restored.
+    last_failure_at = time.monotonic()
+    resolved, _, _ = _poll_until(
+        spec.resolve_deadline_seconds,
+        predicate=lambda matched: matched is None,
+        spec=spec,
+        matcher=_match_scrape_alert,
+    )
+    if not resolved:
+        elapsed = int(time.monotonic() - last_failure_at)
+        _report_scrape_canary_failure(
+            spec,
+            f"{spec.alert_name} did not resolve within "
+            f"{spec.resolve_deadline_seconds // 60} minutes of restoring the "
+            f"scrape ({elapsed}s elapsed). The next successful scrape should "
+            f"have cleared it; check Alertmanager and the scrape target.",
+        )
+        return "failed:not_resolved"
+
+    logger.info(
+        "metrics-scrape canary: %s passed (fired with correct severity, "
+        "resolved after the scrape was restored)",
+        spec.alert_name,
+    )
+    return "ok"
+
+
+@shared_task(name="apps.common.tasks.run_metrics_scrape_canary")
+def run_metrics_scrape_canary() -> str:
+    """Nightly staging canary proving the metrics-scrape deadman still fires.
+
+    The audit canaries prove the *audit-emission* alerts fire; this one
+    proves the *scrape deadman* (``MetricsScrapeFailing``) fires — i.e.
+    that "the scraper itself broke" is loud rather than silently rendering
+    every audit alert as "no data".
+
+    It deliberately fails the staging ``/api/v1/metrics`` scrape for ~15
+    minutes (via the staging-only failure injection in
+    ``apps/common/scrape_canary.py`` + ``MetricsView``), asserts
+    ``MetricsScrapeFailing`` appears in Alertmanager within the rule's
+    lookback window + headroom, restores the scrape, and asserts the
+    alert resolves. ``MetricsScrapeFailing`` is severity=warning, which
+    routes to the staging drill channel, NOT the on-call pager — see
+    ``ops/README.md`` → "Metrics-scrape deadman canary".
+    """
+    return _run_metrics_scrape_canary(_METRICS_SCRAPE_CANARY)
 
 
 # ── Page-canary routing regression check ──────────────────────────────────

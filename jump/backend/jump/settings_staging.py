@@ -138,12 +138,50 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.common.tasks.check_canary_routing_check_heartbeat",
         "schedule": crontab(minute=37),
     },
+    # Metrics-scrape deadman canary. Proves MetricsScrapeFailing (the
+    # deadman on the /api/v1/metrics scrape itself) still fires: it arms
+    # a staging-only failure injection that makes MetricsView return 404
+    # for ~15-20 min, asserts MetricsScrapeFailing appears in
+    # Alertmanager, restores the scrape, and asserts it resolves. See
+    # ops/README.md → "Metrics-scrape deadman canary".
+    #
+    # ⚠ While this canary runs it deliberately BLINDS the staging audit
+    # scrape (every audit alert goes to "no data" for the window) — that
+    # is the point, and MetricsScrapeFailing firing announces it.
+    # Scheduled at 05:17 — an hour after the page canary's 04:17 run so
+    # the two never overlap (a blinded scrape would invalidate the audit
+    # canary's emission assertions). MetricsScrapeFailing is
+    # severity=warning, which routes to the drill channel, NOT the pager,
+    # so no action-label carve-out is needed; the failure injection only
+    # works because METRICS_SCRAPE_CANARY_ENABLED is set below. To pause
+    # the canary, comment this entry out (do NOT merely unset the flag —
+    # that makes every nightly run fail loudly to the drill channel).
+    "metrics-scrape-canary": {
+        "task": "apps.common.tasks.run_metrics_scrape_canary",
+        "schedule": crontab(hour=5, minute=17),
+    },
 }
 
 # Base URL of the staging Alertmanager the canary polls (e.g.
 # "https://alertmanager.staging.example.com"). The task fails loudly if
 # this is unset — without it there is no way to verify the alert fired.
 STAGING_ALERTMANAGER_URL = os.environ.get("STAGING_ALERTMANAGER_URL") or None
+
+# Master switch for the metrics-scrape deadman canary's failure
+# injection. When true, MetricsView returns 404 (a failed scrape) while
+# the canary's short-lived cache flag is armed, deliberately driving
+# up{job="jump-backend-audit-metrics"} to 0 so run_metrics_scrape_canary
+# can prove MetricsScrapeFailing fires. Defaults TRUE in this
+# staging-only overlay so the Beat entry above works out of the box;
+# the base settings module never defines it, so prod MetricsView never
+# even reads the flag (is_scrape_failure_armed short-circuits on it).
+# Set METRICS_SCRAPE_CANARY_ENABLED=0/false to disable injection, but
+# prefer commenting out the Beat entry to pause the canary — a scheduled
+# run with injection disabled fails loudly to the drill channel by
+# design.
+METRICS_SCRAPE_CANARY_ENABLED = os.environ.get(
+    "METRICS_SCRAPE_CANARY_ENABLED", "true"
+).lower() not in ("0", "false", "no", "off", "")
 
 # Incoming-webhook URL for the staging drill channel (Slack / Mattermost /
 # generic). Canary assertion failures post here. This is the drill channel,

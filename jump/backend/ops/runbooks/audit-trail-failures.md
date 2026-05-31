@@ -463,3 +463,29 @@ If neither auth nor network explains a `MetricsScrapeFailing`, check
 whether the backend itself is down (no process listening) — that is a
 different incident from a misconfigured scraper, and the application
 health checks should be firing alongside this alert.
+
+#### Is this the nightly canary? (staging only)
+
+On **staging only**, a nightly deadman canary
+(`apps.common.tasks.run_metrics_scrape_canary`, Beat entry
+`metrics-scrape-canary` at **05:17 UTC**) deliberately drives this
+exact alert to prove the deadman still fires. For roughly the 05:17–05:45
+UTC window it arms a cache-flag-gated `404` in `MetricsView` (gated on
+`METRICS_SCRAPE_CANARY_ENABLED`, which **only** the staging overlay
+defines), so `up{job="jump-backend-audit-metrics"} == 0` and
+`MetricsScrapeFailing` fires into the drill channel, then resolves once
+the canary disarms. Before treating a staging firing as a real
+incident:
+
+- **Check the clock and channel.** A `MetricsScrapeFailing` that
+  appears around 05:17–05:45 UTC in the drill channel and self-resolves
+  within a few minutes is almost certainly the canary.
+- **Check the cache flag.** From a staging shell,
+  `DJANGO_DEBUG=true python manage.py shell -c "from apps.common.scrape_canary import is_scrape_failure_armed; print(is_scrape_failure_armed())"`
+  — `True` means the injection is currently armed (canary in progress).
+- **Prod can never be the canary.** The base settings module never
+  defines `METRICS_SCRAPE_CANARY_ENABLED`, so `MetricsView` in prod
+  never reads the flag. A prod `MetricsScrapeFailing` is always real.
+
+See [`../README.md`](../README.md) (§ *Metrics-scrape deadman canary*)
+for the full design and how to pause it for planned staging downtime.

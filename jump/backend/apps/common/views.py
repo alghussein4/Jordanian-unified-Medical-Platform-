@@ -13,6 +13,7 @@ from rest_framework.views import APIView
 
 from .models import AuditEntry
 from .scoping import apply_moh_hospital_scope
+from .scrape_canary import is_scrape_failure_armed
 from .serializers import AuditEntrySerializer
 
 # Loopback addresses are treated as "inside the deployment network": a
@@ -73,6 +74,15 @@ class MetricsView(View):
         if not (_is_loopback(request) or _has_valid_token(request)):
             # 404 rather than 401 so a public scanner can't even confirm
             # the endpoint exists.
+            return HttpResponse(status=404)
+        # Staging-only metrics-scrape deadman canary failure injection.
+        # When armed (and METRICS_SCRAPE_CANARY_ENABLED is set, checked
+        # inside is_scrape_failure_armed), deliberately fail the scrape
+        # with the same 404 a bad METRICS_SCRAPE_TOKEN produces so the
+        # nightly canary can prove MetricsScrapeFailing still fires. This
+        # branch is strictly gated and inert in production — see
+        # apps/common/scrape_canary.py.
+        if is_scrape_failure_armed():
             return HttpResponse(status=404)
         if os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
             registry = CollectorRegistry()
