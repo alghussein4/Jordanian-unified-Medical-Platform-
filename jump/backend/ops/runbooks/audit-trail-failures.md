@@ -210,6 +210,143 @@ worth flagging in `drill_log.md` under a
 `routing-check watchdog outage` entry so the next drill explicitly
 re-verifies routing.
 
+## Staging Alertmanager probe webhook failing
+
+This section covers the `StagingAlertmanagerProbeWebhookFailing` alert
+defined in `jump/backend/ops/prometheus/audit_alerts.yml`. Background on
+the probe that emits the underlying counter lives in
+`jump/backend/ops/README.md` under
+[Staging Alertmanager uptime probe](../README.md#staging-alertmanager-uptime-probe).
+
+### What the alert means
+
+The staging Alertmanager uptime probe
+(`apps.common.tasks.probe_staging_alertmanager`) runs every 15 minutes
+and, when staging Alertmanager has been unreachable past the failure
+threshold, posts a "dependency UNAVAILABLE" message to the **drill
+channel**. That post is the fallback signal for "staging Alertmanager is
+down". This alert fires when *that fallback itself fails to deliver* —
+the probe tried to POST to the drill-channel webhook and the POST
+errored. When that happens the probe increments
+`staging_alertmanager_probe_webhook_failures_total`
+(`apps.common.metrics`), the one place the failure survives once both
+push channels are gone, and the rule pages on **any** increase over the
+last hour.
+
+A firing alert therefore means a **correlated worst-case outage**:
+staging Alertmanager is down (so the canaries / routing checks already
+can't page through it) **and** the drill-channel webhook the probe falls
+back to is also broken. Both of on-call's alerting paths are dark at the
+same time. This counter is the only remaining signal, so it pages
+directly (`severity: page`) rather than going to the drill channel like
+the watchdog — the drill channel is, by definition, the thing that just
+failed.
+
+Because it requires two independent dependencies to be down together,
+this alert is rare. Treat any firing as a real, high-priority incident:
+until it clears, assume **no automated alert can reach on-call through
+the normal staging paths**.
+
+### How to confirm it's real
+
+1. **Check the counter directly.** In Prometheus / Grafana:
+
+   ```
+   increase(staging_alertmanager_probe_webhook_failures_total{service="jump-backend"}[1h])
+   ```
+
+   A non-zero value confirms the probe recorded at least one failed
+   drill-channel POST in the window. Because the probe only attempts the
+   post after crossing the failure threshold (default 3 consecutive
+   failures → ~45 minutes of Alertmanager downtime), a non-zero counter
+   means the probe has *already* been trying to warn you about an
+   Alertmanager outage and could not.
+
+2. **Confirm staging Alertmanager is actually down.** This alert only
+   fires once the probe is in its "dependency unavailable" path, so
+   staging Alertmanager should itself be unreachable. From a host inside
+   the deployment network:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' \
+     https://staging-alertmanager.internal:443/api/v2/status
+   ```
+
+   A non-2xx, a connection/DNS/timeout error, or a body missing the
+   `config` block all count as down (the probe treats a half-up
+   Alertmanager as unhealthy). If Alertmanager is in fact **up**, the
+   probe's streak should reset on its next run and this alert will stop
+   reproducing — focus on the webhook leg below.
+
+3. **Reproduce the drill-channel webhook delivery.** The POST failure is
+   the second half of the outage. Send a harmless test payload to the
+   drill-channel webhook URL the probe uses (read it from the staging
+   secret store — never paste it into the repo or logs):
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' \
+     -X POST -H 'Content-Type: application/json' \
+     -d '{"text":"probe webhook connectivity test"}' \
+     "$DRILL_CHANNEL_WEBHOOK_URL"
+   ```
+
+   A 401/403/404 points at a rotated or expired webhook URL; a
+   connection/DNS/timeout points at a network change. A 2xx here while
+   the alert keeps firing suggests the failure was transient or the
+   probe is using a different/stale URL than the one you tested.
+
+### Likely causes, in order of probability
+
+Work top-to-bottom — earlier causes are both more common and cheaper to
+rule out.
+
+1. **Drill-channel webhook URL rotated or expired.** Webhook URLs for
+   chat integrations are revoked when a channel/integration is
+   reconfigured or a token ages out. The probe is still POSTing to the
+   old URL, which now 401/403/404s. **Fix:** mint a fresh webhook URL in
+   the drill channel's integration, update it in the staging secret
+   store (the value the probe reads — never commit it), and roll the
+   Celery workers so the new value is picked up. Re-run the step-3 curl
+   to confirm a 2xx.
+
+2. **A network change took out both endpoints at once.** A firewall /
+   egress / DNS / cert change in the staging network can sever the path
+   to staging Alertmanager *and* the outbound path to the drill-channel
+   webhook simultaneously — which is exactly the correlated shape this
+   alert is built to catch. **Fix:** find the change (recent network /
+   infra deploy, cert rotation, egress ACL edit) and revert or correct
+   it. Both legs should recover together; confirm with the step-2 and
+   step-3 curls.
+
+3. **Broader staging outage.** If staging as a whole is degraded (the
+   environment is mid-deploy, a node pool is down, DNS for the whole
+   `.internal` zone is broken), both dependencies can be collateral
+   damage. **Fix:** treat this as the umbrella incident — restore
+   staging, and this alert resolves once the probe can both reach
+   Alertmanager and deliver to the drill channel again.
+
+### Recovery and clearing the alert
+
+The alert fires on `increase(...[1h]) > 0`, so it resolves on its own
+once an hour has passed with **no new** webhook-POST failures — i.e.
+once the probe can deliver to the drill channel again (whether because
+the webhook URL is fixed or because Alertmanager recovered and the probe
+stopped trying to post). You do not need to reset the counter; just stop
+the failures.
+
+While this alert is active, **on-call has no working automated staging
+alert path**. Until both legs are confirmed healthy, watch the affected
+signals manually (check the audit / canary dashboards directly rather
+than waiting to be paged), and log the correlated outage in
+`drill_log.md` under a `both alert channels dark` entry so the next
+drill explicitly re-verifies that the probe can both reach staging
+Alertmanager and post to the drill channel.
+
+If neither the webhook nor the network nor a staging-wide outage
+explains a firing alert, escalate to the backend on-call secondary and
+preserve the probe's surrounding worker logs (filter for
+`apps.common.tasks.probe_staging_alertmanager`) before they rotate.
+
 ## Metrics scraper not checking in
 
 This section covers the `MetricsScrapeAbsent` and `MetricsScrapeFailing`
