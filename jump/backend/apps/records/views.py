@@ -200,6 +200,15 @@ class DocumentViewSet(viewsets.ModelViewSet):
                 except Exception:
                     pass
 
+        # Issue 9: clinical text documents must be PDFs. Imaging (CT/MRI/US)
+        # legitimately arrives as images, so it keeps its own handling.
+        if file is not None and kind != "imaging":
+            is_pdf = content_type == "application/pdf" or filename.lower().endswith(".pdf")
+            if not is_pdf:
+                return Response(
+                    {"detail": "Only PDF documents are accepted"}, status=415
+                )
+
         doc = Document.objects.create(
             patient=patient,
             uploaded_by=request.user if request.user.is_authenticated else None,
@@ -298,14 +307,36 @@ class DocumentViewSet(viewsets.ModelViewSet):
                             "Embedding failed for doc %s: %s", doc.id, embed_err
                         )
             else:
-                # Non-ultrasound text documents (lab reports, prescriptions,
-                # non-kidney/liver radiology) have no automated extraction path
-                # in this revision. The document is stored and marked processed;
-                # no fabricated clinical data is written.
+                # Non-ultrasound text PDFs go through the Hugging Face document
+                # understanding pipeline (Issue 13): pdfplumber text extraction
+                # + zero-shot doc-type classification + extractive QA. Falls
+                # back to deterministic mock extraction when HF is disabled or
+                # unreachable, so the upload flow never breaks.
+                from apps.records.services.hf_extract import analyse_pdf
+
+                result = analyse_pdf(file_bytes, default_kind=kind)
+                source = result["source"]
+                if result.get("raw_text"):
+                    doc.raw_text = result["raw_text"]
+                    doc.save(update_fields=["raw_text"])
+                for field_key, field_value, confidence in result["fields"]:
+                    ExtractedField.objects.create(
+                        document=doc,
+                        field_key=field_key,
+                        field_value=str(field_value),
+                        confidence=confidence,
+                        source=source,
+                    )
                 logger.info(
-                    "Doc %s (kind=%s) stored without field extraction (no real OCR/AI path configured).",
-                    doc.id, kind,
+                    "Doc %s (kind=%s) extracted %s fields via %s.",
+                    doc.id, kind, len(result["fields"]), source,
                 )
+
+        # Issue 9: flag the document if any extracted field is low-confidence so
+        # the assigned doctor sees an "unclear — please verify" badge.
+        if doc.extracted_fields.filter(confidence__lt=0.75).exists():
+            doc.has_unclear_fields = True
+            doc.save(update_fields=["has_unclear_fields"])
 
         doc.status = "processed"
         doc.ocr_completed_at = timezone.now()

@@ -118,6 +118,51 @@ label {
   border: 1px solid var(--color-border);
 }
 
+/* ── Landing animations (Issue 17) ────────────────────────────────
+   All motion is gated behind prefers-reduced-motion: no-preference so
+   users who opt out of animation get a static, fully-visible page. */
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  @keyframes jump-rise {
+    from { opacity: 0; transform: translateY(20px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes jump-section-in {
+    from { opacity: 0; transform: translateY(30px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes jump-cta-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklch, var(--color-primary) 40%, transparent); }
+    50% { box-shadow: 0 0 0 8px color-mix(in oklch, var(--color-primary) 0%, transparent); }
+  }
+
+  .anim-rise {
+    opacity: 0;
+    animation: jump-rise 600ms ease-out forwards;
+  }
+
+  .reveal {
+    opacity: 0;
+  }
+  .reveal.is-visible {
+    animation: jump-section-in 600ms ease-out forwards;
+  }
+
+  .cta-pulse {
+    animation: jump-cta-pulse 2.4s ease-in-out infinite;
+  }
+}
+
+/* Without animations the reveal sections must remain fully visible. */
+@media (prefers-reduced-motion: reduce) {
+  .reveal, .anim-rise { opacity: 1; }
+}
+
 /* Map tiles slightly desaturated */
 .leaflet-tile {
   filter: brightness(0.7) contrast(1.05) saturate(0.85);

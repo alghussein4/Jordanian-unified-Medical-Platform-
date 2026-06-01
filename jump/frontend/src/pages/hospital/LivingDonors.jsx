@@ -3,7 +3,7 @@ import { api } from "../../lib/api";
 import { Card, Badge, PageHeader, Button, LoadingBlock } from "../../components/UI";
 import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
-import { fmtDateTime } from "../../lib/format";
+import { fmtDateTime, redactNationalId } from "../../lib/format";
 
 const STATUS_TONE = {
   pending: "warning",
@@ -125,7 +125,7 @@ export default function LivingDonors() {
                 <option value="">— Select donor —</option>
                 {patients.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.full_name_en} · {p.national_id}
+                    {p.full_name_en} · {redactNationalId(p.national_id)}
                   </option>
                 ))}
               </select>

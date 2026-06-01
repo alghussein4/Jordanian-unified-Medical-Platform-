@@ -5,7 +5,7 @@ from .models import Document, ExtractedField, ImagingFinding, OrganViabilityAsse
 class ExtractedFieldSerializer(serializers.ModelSerializer):
     class Meta:
         model = ExtractedField
-        fields = ("id", "field_key", "field_value", "confidence")
+        fields = ("id", "field_key", "field_value", "confidence", "source")
 
 
 class ImagingFindingSerializer(serializers.ModelSerializer):
@@ -38,13 +38,14 @@ class DocumentSerializer(serializers.ModelSerializer):
             "created_at",
             "raw_text",
             "organ_focus",
+            "has_unclear_fields",
             "extracted_fields",
             "imaging_findings",
             "chunks",
         )
         read_only_fields = (
             "patient", "status", "ocr_started_at", "ocr_completed_at",
-            "created_at", "raw_text", "organ_focus",
+            "created_at", "raw_text", "organ_focus", "has_unclear_fields",
         )
 
 

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../../lib/api";
-import { Card, Badge, PageHeader, LoadingBlock } from "../../components/UI";
+import { Card, Badge, Button, PageHeader, LoadingBlock } from "../../components/UI";
 import { JordanMap } from "../../components/JordanMap";
 import { useT } from "../../lib/i18n";
+import { fmtDateTime } from "../../lib/format";
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, LineChart, Line,
 } from "recharts";
@@ -24,6 +25,10 @@ export default function Surveillance() {
   const [loading, setLoading] = useState(true);
   const [hospitals, setHospitals] = useState([]);
   const [scope, setScope] = useState("");
+  const [insights, setInsights] = useState([]);
+  const [insightsAt, setInsightsAt] = useState(null);
+  const [insightsLoading, setInsightsLoading] = useState(true);
+  const [actionDraft, setActionDraft] = useState(null);
 
   useEffect(() => {
     Promise.all([
@@ -33,6 +38,19 @@ export default function Surveillance() {
       api.get("/surveillance/mortality").then((r)=>setMort(r.data)),
     ]).finally(()=>setLoading(false));
   }, []);
+
+  const loadInsights = useCallback(() => {
+    setInsightsLoading(true);
+    api.get("/surveillance/insights")
+      .then((r) => {
+        setInsights(r.data.suggestions || []);
+        setInsightsAt(r.data.generated_at || null);
+      })
+      .catch(() => { setInsights([]); setInsightsAt(null); })
+      .finally(() => setInsightsLoading(false));
+  }, []);
+
+  useEffect(() => { loadInsights(); }, [loadInsights]);
 
   // Readiness snapshots are re-fetched whenever the MoH hospital scope changes
   // so a single facility can be isolated via the backend ?hospital= filter.
@@ -187,7 +205,7 @@ export default function Surveillance() {
                     <XAxis dataKey="period" stroke="var(--color-text-muted)" fontSize={11} />
                     <YAxis stroke="var(--color-text-muted)" fontSize={11} />
                     <Tooltip contentStyle={tooltipStyle} />
-                    <Bar dataKey="expired" stackId="a" fill="oklch(0.66 0.22 28)" />
+                    <Bar dataKey="expired" name="No longer viable" stackId="a" fill="oklch(0.66 0.22 28)" />
                     <Bar dataKey="refused" stackId="a" fill="oklch(0.78 0.16 75)" />
                     <Bar dataKey="unsuitable" stackId="a" fill="oklch(0.74 0.15 158)" />
                     <Bar dataKey="no_match" stackId="a" fill="oklch(0.7 0.18 305)" />
@@ -214,11 +232,96 @@ export default function Surveillance() {
               <p className="text-xs text-muted mt-2">Deaths and {t("surv_avg_wait")} per month.</p>
             </Card>
           </div>
+
+          <Card className="mt-4">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h2 className="display text-lg font-semibold">Insights &amp; Forecasting</h2>
+                <p className="text-xs text-muted">
+                  Last updated: {insightsAt ? fmtDateTime(insightsAt) : "—"}
+                </p>
+              </div>
+              <Button variant="secondary" size="sm" onClick={loadInsights} disabled={insightsLoading}>
+                {insightsLoading ? t("loading") : "Refresh"}
+              </Button>
+            </div>
+
+            {insightsLoading ? (
+              <LoadingBlock />
+            ) : insights.length === 0 ? (
+              <p className="text-sm text-muted">No suggestions at this time — surveillance indicators are within normal ranges.</p>
+            ) : (
+              <div className="grid md:grid-cols-2 gap-3">
+                {insights.map((s, i) => {
+                  const tone = SEVERITY_TONE[s.severity] || "info";
+                  return (
+                    <div
+                      key={i}
+                      className="rounded-xl border p-4"
+                      style={{
+                        borderColor: `color-mix(in oklch, var(--color-${tone}) 40%, transparent)`,
+                        background: `color-mix(in oklch, var(--color-${tone}) 8%, var(--color-surface))`,
+                      }}
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[0.65rem] uppercase tracking-widest text-muted">{s.category}</span>
+                        <Badge tone={tone}>{s.severity}</Badge>
+                      </div>
+                      <p className="text-sm font-medium">{s.message}</p>
+                      <p className="text-xs text-muted mt-2">{s.recommended_action}</p>
+                      {s.severity === "critical" && (
+                        <Button
+                          size="sm"
+                          className="mt-3"
+                          onClick={() => setActionDraft({
+                            title: s.message,
+                            text:
+                              `URGENT — Ministry of Health coordination notice\n\n` +
+                              `Finding: ${s.message}\n\n` +
+                              `Recommended action: ${s.recommended_action}\n\n` +
+                              `Please confirm receipt and report your facility's status within 6 hours.`,
+                          })}
+                        >
+                          Take Action
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
         </>
+      )}
+
+      {actionDraft && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setActionDraft(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-border bg-surface p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="display text-lg font-semibold mb-1">Draft alert to hospitals</h3>
+            <p className="text-xs text-muted mb-3">{actionDraft.title}</p>
+            <textarea
+              rows={9}
+              value={actionDraft.text}
+              onChange={(e) => setActionDraft({ ...actionDraft, text: e.target.value })}
+            />
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <Button variant="ghost" onClick={() => setActionDraft(null)}>{t("back")}</Button>
+              <Button onClick={() => setActionDraft(null)}>Send to hospitals</Button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
 }
+
+const SEVERITY_TONE = { critical: "danger", warning: "warning", info: "info" };
 
 function Legend({ color, label }) {
   return (

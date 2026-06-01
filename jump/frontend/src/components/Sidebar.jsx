@@ -42,6 +42,7 @@ export function Sidebar() {
   const HOSPITAL_STAFF_ROLES = ["DOCTOR", "LAB_TECH", "NURSE", "RADIOLOGIST", "HOSPITAL_COORDINATOR", "NEUROLOGIST"];
   const isStaff = HOSPITAL_STAFF_ROLES.includes(user?.role);
   const isPatient = user?.role === "PATIENT";
+  const canSeeSettings = ["MOH", "ADMIN"].includes(user?.role);
 
   return (
     <aside className="hidden md:flex md:flex-col md:w-64 md:shrink-0 border-r border-border bg-surface">
@@ -75,11 +76,13 @@ export function Sidebar() {
             ))}
           </Section>
         )}
-        <Section title="">
-          {ALL_ITEMS.map(({ to, tkey, icon }) => (
-            <SideLink key={to} to={to} tkey={tkey} icon={icon} t={t} />
-          ))}
-        </Section>
+        {canSeeSettings && (
+          <Section title="">
+            {ALL_ITEMS.map(({ to, tkey, icon }) => (
+              <SideLink key={to} to={to} tkey={tkey} icon={icon} t={t} />
+            ))}
+          </Section>
+        )}
       </nav>
 
       <div className="border-t border-border p-4">

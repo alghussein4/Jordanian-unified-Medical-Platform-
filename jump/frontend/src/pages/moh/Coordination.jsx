@@ -220,7 +220,7 @@ function MatchCard({ m, approve, connect, working }) {
           <p className="display text-2xl font-bold mt-1">{organLabel(m.organ)}</p>
           <p className="text-xs text-muted mt-1">Created {fmtDateTime(m.created_at)}</p>
         </div>
-        <Badge tone={TONE[m.status] || "muted"}>{m.status.replace("_"," ")}</Badge>
+        <Badge tone={TONE[m.status] || "muted"}>{m.status_label || m.status.replace("_"," ")}</Badge>
       </div>
 
       <div className="grid grid-cols-2 gap-3 mt-4">

@@ -1,5 +1,8 @@
+from django.utils import timezone
 from rest_framework import generics
+from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
 
 from apps.common.permissions import IsMoh
 from apps.common.scoping import apply_moh_hospital_scope
@@ -82,3 +85,190 @@ class GovernorateListView(generics.ListAPIView):
     queryset = Governorate.objects.all()
     serializer_class = GovernorateSerializer
     permission_classes = SURVEILLANCE_PERMS
+
+
+# ──────────────────────────────────────────────────────────────────────────
+#  Issue 10 — AI/rule-based forecasting suggestions for MoH coordinators
+# ──────────────────────────────────────────────────────────────────────────
+
+BLOOD_TYPES = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]
+ICU_BEDS_PER_HOSPITAL = 12  # assumed capacity baseline for the availability %
+
+
+def _last_n_months(n):
+    out = []
+    today = timezone.now().date().replace(day=1)
+    for i in range(n):
+        y = today.year
+        m = today.month - i
+        while m <= 0:
+            m += 12
+            y -= 1
+        out.append(f"{y:04d}-{m:02d}")
+    return out
+
+
+def _utilization_suggestions():
+    """Flag organs whose acceptance (utilization) rate is critically low."""
+    from apps.coordination.models import Match
+
+    out = []
+    recent = _last_n_months(3)
+    for organ in ("kidney", "liver"):
+        qs = Match.objects.filter(
+            organ=organ, created_at__date__gte=_month_floor(recent[-1])
+        )
+        total = qs.count()
+        if total < 5:
+            continue  # too little signal to judge utilization
+        used = qs.filter(status__in=["approved", "connected"]).count()
+        rate = used / total
+        if rate < 0.40:
+            out.append({
+                "category": "shortage",
+                "severity": "critical",
+                "message": (
+                    f"{organ.capitalize()} utilization is critically low "
+                    f"({rate * 100:.0f}% of proposed matches accepted in the last "
+                    f"3 months)."
+                ),
+                "recommended_action": (
+                    f"Activate the regional {organ} procurement protocol and alert "
+                    f"transplant centers to review acceptance criteria."
+                ),
+            })
+    return out
+
+
+def _month_floor(period_month):
+    y, m = period_month.split("-")
+    return timezone.datetime(int(y), int(m), 1).date()
+
+
+def _mortality_suggestions():
+    out = []
+    months = _last_n_months(2)
+    if len(months) < 2:
+        return out
+    this_m, prev_m = months[0], months[1]
+    for organ in ("kidney", "liver"):
+        cur = sum(
+            WaitingListMortality.objects.filter(period_month=this_m, organ=organ)
+            .values_list("deaths_count", flat=True)
+        )
+        prev = sum(
+            WaitingListMortality.objects.filter(period_month=prev_m, organ=organ)
+            .values_list("deaths_count", flat=True)
+        )
+        if prev > 0 and cur > prev:
+            pct = (cur - prev) / prev * 100
+            if pct > 15:
+                out.append({
+                    "category": "mortality",
+                    "severity": "critical",
+                    "message": (
+                        f"{organ.capitalize()} waiting-list mortality has risen "
+                        f"{pct:.0f}% this month ({prev} → {cur} deaths)."
+                    ),
+                    "recommended_action": (
+                        "Convene an emergency review of organ acceptance criteria "
+                        "and prioritize the highest-urgency candidates."
+                    ),
+                })
+    return out
+
+
+def _outbreak_suggestions():
+    out = []
+    qs = OutbreakAlert.objects.filter(
+        ended_at__isnull=True
+    ).exclude(transplant_relevance_note="").select_related("governorate")
+    for o in qs:
+        sev = {"high": "critical", "moderate": "warning"}.get(o.severity, "info")
+        out.append({
+            "category": "outbreak",
+            "severity": sev,
+            "message": (
+                f"Active {o.disease} outbreak in {o.governorate.name_en}. "
+                f"{o.transplant_relevance_note}"
+            ),
+            "recommended_action": (
+                f"Recommend suspending or screening organ procurement from "
+                f"{o.governorate.name_en} hospitals until the outbreak resolves."
+            ),
+        })
+    return out
+
+
+def _capacity_suggestions():
+    from django.db.models import Max
+
+    latest_ids = (
+        HospitalReadinessSnapshot.objects.values("hospital")
+        .annotate(latest=Max("id"))
+        .values_list("latest", flat=True)
+    )
+    snaps = list(HospitalReadinessSnapshot.objects.filter(id__in=list(latest_ids)))
+    if not snaps:
+        return []
+    total_beds = sum(s.icu_beds_available for s in snaps)
+    capacity = len(snaps) * ICU_BEDS_PER_HOSPITAL
+    pct = (total_beds / capacity) if capacity else 1
+    if pct < 0.20:
+        return [{
+            "category": "capacity",
+            "severity": "critical",
+            "message": (
+                f"Critical ICU capacity shortage nationwide — only {pct * 100:.0f}% "
+                f"of ICU beds available across {len(snaps)} hospitals."
+            ),
+            "recommended_action": (
+                "Alert surgical teams and defer elective transplants until ICU "
+                "capacity recovers."
+            ),
+        }]
+    return []
+
+
+def _blood_type_suggestions():
+    from apps.coordination.models import Donor
+
+    out = []
+    cutoff = timezone.now() - timezone.timedelta(days=60)
+    for bt in BLOOD_TYPES:
+        recent = Donor.objects.filter(
+            blood_type=bt, status="consented", registered_at__gte=cutoff
+        ).exists()
+        any_ever = Donor.objects.filter(blood_type=bt).exists()
+        if any_ever and not recent:
+            out.append({
+                "category": "shortage",
+                "severity": "warning",
+                "message": (
+                    f"Blood type {bt} has had no consented donors in over 60 days."
+                ),
+                "recommended_action": (
+                    f"Launch a targeted {bt} donor awareness campaign and review "
+                    f"compatible waiting-list candidates."
+                ),
+            })
+    return out
+
+
+@api_view(["GET"])
+@permission_classes(SURVEILLANCE_PERMS)
+def insights(request):
+    """GET /api/v1/surveillance/insights — rule-based forecasting suggestions."""
+    suggestions = []
+    suggestions += _outbreak_suggestions()
+    suggestions += _utilization_suggestions()
+    suggestions += _mortality_suggestions()
+    suggestions += _capacity_suggestions()
+    suggestions += _blood_type_suggestions()
+
+    order = {"critical": 0, "warning": 1, "info": 2}
+    suggestions.sort(key=lambda s: order.get(s["severity"], 3))
+    return Response({
+        "generated_at": timezone.now().isoformat(),
+        "suggestions": suggestions,
+    })

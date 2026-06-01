@@ -42,6 +42,20 @@ NOTE_KIND_CHOICES = (
     ("followup", "Follow-up"),
 )
 
+# UNOS-style waiting-list medical urgency status (kidney/liver scope).
+UNOS_STATUS_CHOICES = (
+    ("1A", "Status 1A — Critical"),
+    ("1B", "Status 1B — Urgent"),
+    ("2", "Status 2 — Active"),
+    ("7", "Status 7 — Inactive (on hold)"),
+)
+
+SEROLOGY_CHOICES = (
+    ("positive", "Positive"),
+    ("negative", "Negative"),
+    ("unknown", "Unknown"),
+)
+
 
 class Patient(models.Model):
     user = models.OneToOneField(
@@ -97,6 +111,40 @@ class Patient(models.Model):
     urgency = models.CharField(
         max_length=10, choices=URGENCY_CHOICES, default="routine"
     )
+
+    # ── UNOS-style clinical / waiting-list profile (kidney + liver scope) ──
+    # All optional so the migration is safe on existing rows. Populated by
+    # the seed_all command and by clinical workflows.
+    weight_kg = models.FloatField(null=True, blank=True)
+    height_cm = models.FloatField(null=True, blank=True)
+    primary_diagnosis = models.CharField(max_length=200, blank=True, default="")
+    secondary_diagnoses = models.JSONField(default=list, blank=True)
+    gfr = models.FloatField(null=True, blank=True)               # mL/min/1.73m²
+    meld_score = models.IntegerField(null=True, blank=True)      # liver
+    pra_percentage = models.FloatField(null=True, blank=True)    # sensitization 0–100
+    current_medications = models.JSONField(default=list, blank=True)
+    allergies = models.JSONField(default=list, blank=True)
+    insurance_number = models.CharField(max_length=40, blank=True, default="")
+    referring_physician = models.CharField(max_length=200, blank=True, default="")
+    registration_date = models.DateField(null=True, blank=True)
+    dialysis_start_date = models.DateField(null=True, blank=True)
+    unos_status = models.CharField(
+        max_length=2, choices=UNOS_STATUS_CHOICES, blank=True, default=""
+    )
+    waiting_list_since = models.DateField(null=True, blank=True)
+    transplant_history = models.BooleanField(default=False)
+    transplant_history_date = models.DateField(null=True, blank=True)
+    last_crossmatch_date = models.DateField(null=True, blank=True)
+    # HLA typing stored as {"A": [...], "B": [...], "C": [...], "DR": [...], "DQ": [...]}.
+    hla_typing = models.JSONField(default=dict, blank=True)
+    cmv_status = models.CharField(max_length=10, choices=SEROLOGY_CHOICES, blank=True, default="")
+    ebv_status = models.CharField(max_length=10, choices=SEROLOGY_CHOICES, blank=True, default="")
+    hepatitis_b_surface_ag = models.CharField(max_length=10, choices=SEROLOGY_CHOICES, blank=True, default="")
+    hepatitis_c_ab = models.CharField(max_length=10, choices=SEROLOGY_CHOICES, blank=True, default="")
+    hiv_ab = models.CharField(max_length=10, choices=SEROLOGY_CHOICES, blank=True, default="")
+    # Monthly eGFR readings, list of {"month": "YYYY-MM", "value": float}.
+    egfr_trend = models.JSONField(default=list, blank=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

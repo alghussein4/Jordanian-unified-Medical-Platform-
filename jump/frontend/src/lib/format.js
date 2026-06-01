@@ -26,3 +26,12 @@ export function organLabel(o) {
     kidney: "Kidney", liver: "Liver",
   })[o] || o;
 }
+
+// Issue 6 — redact a national ID for dropdown/option labels: first 6 digits
+// replaced with bullets, last 4 visible. e.g. "1234567890" -> "••••••7890".
+export function redactNationalId(nid) {
+  if (!nid) return "";
+  const s = String(nid);
+  if (s.length <= 4) return s;
+  return "••••••" + s.slice(-4);
+}

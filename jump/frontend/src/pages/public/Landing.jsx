@@ -48,6 +48,30 @@ export default function Landing() {
       .finally(() => setFaqLoading(false));
   }, []);
 
+  // Reveal-on-scroll for the lower sections (Issue 17). Respects
+  // prefers-reduced-motion: reduced users get everything visible at once.
+  useEffect(() => {
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const els = document.querySelectorAll(".reveal");
+    if (reduce) {
+      els.forEach((el) => el.classList.add("is-visible"));
+      return undefined;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((e) => {
+          if (e.isIntersecting) {
+            e.target.classList.add("is-visible");
+            io.unobserve(e.target);
+          }
+        });
+      },
+      { threshold: 0.12 },
+    );
+    els.forEach((el) => io.observe(el));
+    return () => io.disconnect();
+  }, []);
+
   // If a session already exists, send the user where they belong.
   useEffect(() => {
     if (!user) return;
@@ -133,28 +157,28 @@ export default function Landing() {
           </header>
 
           <div className="relative max-w-xl">
-            <h1 className="display text-4xl md:text-5xl lg:text-6xl font-bold leading-[1.05]">
+            <h1 className="anim-rise display text-4xl md:text-5xl lg:text-6xl font-bold leading-[1.05]">
               {t("landing_welcome_title")}{" "}
               <span className="text-[var(--color-primary)]">{t("brand")}</span>
             </h1>
-            <p className="mt-5 text-base md:text-lg text-muted max-w-lg">
+            <p className="anim-rise mt-5 text-base md:text-lg text-muted max-w-lg" style={{ animationDelay: "100ms" }}>
               {t("landing_welcome_sub")}
             </p>
 
-            <div className="mt-10 grid grid-cols-3 gap-6 max-w-md">
-              <Stat value={fmtNumber(stats.hospitals_count)} label={t("landing_stat_hospitals")} />
-              <Stat value={fmtNumber(stats.governorates_count)} label={t("landing_stat_governorates")} />
-              <Stat value={fmtNumber(stats.active_users_count)} label={t("landing_stat_active_users")} />
+            <div className="anim-rise mt-10 grid grid-cols-3 gap-6 max-w-md" style={{ animationDelay: "200ms" }}>
+              <Stat value={stats.hospitals_count} format={fmtNumber} label={t("landing_stat_hospitals")} />
+              <Stat value={stats.governorates_count} format={fmtNumber} label={t("landing_stat_governorates")} />
+              <Stat value={stats.active_users_count} format={fmtNumber} label={t("landing_stat_active_users")} />
             </div>
 
             <div className="mt-8">
               <HeroCarousel />
             </div>
 
-            <div className="mt-8 flex flex-wrap gap-3">
+            <div className="anim-rise mt-8 flex flex-wrap gap-3" style={{ animationDelay: "300ms" }}>
               <a
                 href="#donor-apply"
-                className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 font-semibold transition bg-[var(--color-primary)] text-[var(--color-primary-fg)] hover:opacity-90"
+                className="cta-pulse inline-flex items-center gap-2 rounded-xl px-5 py-2.5 font-semibold transition bg-[var(--color-primary)] text-[var(--color-primary-fg)] hover:opacity-90"
               >
                 <Icon.Heart /> {t("landing_donor_cta")}
               </a>
@@ -278,8 +302,9 @@ export default function Landing() {
       {/* ════════ Section 2 — Apply to be a donor ════════ */}
       <section
         id="donor-apply"
-        className="relative border-t border-border px-6 md:px-12 lg:px-16 py-16 md:py-20"
+        className="reveal relative border-t border-border px-6 md:px-12 lg:px-16 py-16 md:py-20"
         style={{
+          scrollMarginTop: "5rem",
           background:
             "radial-gradient(ellipse at bottom right, color-mix(in oklch, var(--color-primary) 16%, var(--color-bg)) 0%, var(--color-bg) 55%)",
         }}
@@ -368,7 +393,8 @@ export default function Landing() {
       {/* ════════ Section 3 — FAQ teaser ════════ */}
       <section
         id="faq-teaser"
-        className="border-t border-border bg-bg px-6 md:px-12 lg:px-16 py-16 md:py-20"
+        className="reveal border-t border-border bg-bg px-6 md:px-12 lg:px-16 py-16 md:py-20"
+        style={{ scrollMarginTop: "5rem" }}
       >
         <div className="max-w-5xl mx-auto">
           <div className="text-center max-w-2xl mx-auto">
@@ -412,10 +438,41 @@ export default function Landing() {
   );
 }
 
-function Stat({ value, label }) {
+function useCountUp(target, duration = 1200) {
+  const [val, setVal] = useState(0);
+  useEffect(() => {
+    if (typeof target !== "number") return undefined;
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduce) {
+      setVal(target);
+      return undefined;
+    }
+    let raf;
+    const start = performance.now();
+    const tick = (now) => {
+      const p = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      setVal(target * eased);
+      if (p < 1) raf = requestAnimationFrame(tick);
+      else setVal(target);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [target, duration]);
+  return val;
+}
+
+function Stat({ value, label, format }) {
+  const n = useCountUp(typeof value === "number" ? value : null);
+  const display =
+    value === null || value === undefined
+      ? "—"
+      : format
+        ? format(Math.round(n))
+        : Math.round(n).toLocaleString();
   return (
     <div>
-      <p className="display text-3xl md:text-4xl font-bold">{value}</p>
+      <p className="display text-3xl md:text-4xl font-bold">{display}</p>
       <p className="mt-1 text-[0.65rem] uppercase tracking-widest text-muted">
         {label}
       </p>

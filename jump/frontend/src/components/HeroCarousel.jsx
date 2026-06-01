@@ -85,7 +85,20 @@ export function HeroCarousel() {
     return () => clearInterval(timer.current);
   }, [paused, count]);
 
-  const active = HERO_STORIES[index];
+  const dragStartX = useRef(null);
+  const onPointerDown = (e) => {
+    dragStartX.current = e.clientX;
+    setPaused(true);
+  };
+  const onPointerUp = (e) => {
+    const start = dragStartX.current;
+    dragStartX.current = null;
+    setPaused(false);
+    if (start == null) return;
+    const dx = e.clientX - start;
+    if (dx <= -40) next();
+    else if (dx >= 40) prev();
+  };
 
   return (
     <div
@@ -95,7 +108,11 @@ export function HeroCarousel() {
       role="region"
       aria-label="Jordanian organ donation stories"
     >
-      <div className="relative h-[15.5rem]">
+      <div
+        className="relative h-[15.5rem] cursor-grab active:cursor-grabbing select-none touch-pan-y"
+        onPointerDown={onPointerDown}
+        onPointerUp={onPointerUp}
+      >
         {HERO_STORIES.map((s, i) => (
           <article
             key={s.id}
@@ -135,22 +152,6 @@ export function HeroCarousel() {
           </article>
         ))}
 
-        <button
-          type="button"
-          onClick={prev}
-          aria-label="Previous story"
-          className="absolute left-2 top-1/2 -translate-y-1/2 z-10 inline-flex h-8 w-8 items-center justify-center rounded-full border border-border bg-bg/70 text-text backdrop-blur hover:bg-elevated transition"
-        >
-          ‹
-        </button>
-        <button
-          type="button"
-          onClick={next}
-          aria-label="Next story"
-          className="absolute right-2 top-1/2 -translate-y-1/2 z-10 inline-flex h-8 w-8 items-center justify-center rounded-full border border-border bg-bg/70 text-text backdrop-blur hover:bg-elevated transition"
-        >
-          ›
-        </button>
       </div>
 
       <div className="flex items-center justify-center gap-2 py-3 bg-surface">

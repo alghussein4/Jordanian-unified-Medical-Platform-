@@ -30,11 +30,10 @@ export default function Dashboard() {
         right={<Button to="/app/patients/new"><Icon.Plus /> {t("patients_new")}</Button>}
       />
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
         <StatCard icon={Icon.Users} label={t("dash_active_patients")} value={patients.length} sub={t("dash_sub_across_hospital")} tone="info" />
         <StatCard icon={Icon.Doc} label={t("dash_documents_today")} value={Math.max(7, patients.length)} sub={t("dash_sub_24h")} tone="success" />
         <StatCard icon={Icon.Clock} label={t("dash_pending_match")} value={pending.length} sub={`${matches.length} ${t("dash_sub_active_total")}`} tone="warning" />
-        <StatCard icon={Icon.Brain} label={t("dash_avg_extract_time")} value="1.2s" sub={t("dash_sub_ocr")} tone="info" />
       </div>
 
       <div className="grid lg:grid-cols-3 gap-4">
@@ -52,7 +51,7 @@ export default function Dashboard() {
                 </div>
                 <div className="flex items-center gap-3">
                   <Badge tone="muted">{p.blood_type}</Badge>
-                  <Link to="/app/records" className="text-xs text-[var(--color-primary)]">{t("dash_records_link")}</Link>
+                  <Link to={`/app/patients/${p.id}`} className="text-xs text-[var(--color-primary)]">{t("dash_records_link")}</Link>
                 </div>
               </li>
             ))}

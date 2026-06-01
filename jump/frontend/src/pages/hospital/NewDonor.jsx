@@ -4,9 +4,11 @@ import { api } from "../../lib/api";
 import { Card, Button, PageHeader, Badge } from "../../components/UI";
 import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
+import { redactNationalId } from "../../lib/format";
 
 const ORGANS = ["kidney", "liver"];
 const LIVING_ORGANS = ["kidney", "liver"];
+const BLOOD_TYPES = ["O+", "O-", "A+", "A-", "B+", "B-", "AB+", "AB-"];
 
 export default function NewDonor() {
   const { t } = useT();
@@ -61,11 +63,15 @@ function DeceasedDonorWizard({ onBack }) {
   const nav = useNavigate();
   const [step, setStep] = useState(0);
   const [hospitals, setHospitals] = useState([]);
-  const [patients, setPatients] = useState([]);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState({
     kind: "deceased_brain",
-    patient_id: "",
+    full_name: "",
+    national_id: "",
+    dob: "",
+    sex: "",
+    blood_type: "",
+    nationality: "Jordanian",
     cause_of_death: "Cerebrovascular accident — brainstem haemorrhage",
     organs_pledged: ["kidney", "liver"],
     family_contact_name: "",
@@ -76,26 +82,28 @@ function DeceasedDonorWizard({ onBack }) {
   });
 
   useEffect(() => {
-    Promise.all([
-      api.get("/hospitals").then((r) => {
-        setHospitals(r.data);
-        if (r.data[0]) setForm((f) => ({ ...f, registering_hospital: r.data[0].id }));
-      }),
-      api.get("/patients/").then((r) => {
-        setPatients(r.data);
-        if (r.data[0]) setForm((f) => ({ ...f, patient_id: r.data[0].id }));
-      }),
-    ]);
+    api.get("/hospitals").then((r) => {
+      setHospitals(r.data);
+      if (r.data[0]) setForm((f) => ({ ...f, registering_hospital: r.data[0].id }));
+    });
   }, []);
 
   const labels = [t("donor_step1"), t("donor_step2"), t("donor_step3"), t("donor_step4"), t("donor_step5")];
+
+  const nidValid = /^\d{10}$/.test(form.national_id);
+  const step0Valid = !!form.full_name.trim() && nidValid && !!form.blood_type && !!form.registering_hospital;
 
   async function submit() {
     setBusy(true);
     try {
       const payload = {
         kind: form.kind,
-        patient_id: form.patient_id || null,
+        full_name: form.full_name,
+        national_id: form.national_id,
+        dob: form.dob || null,
+        sex: form.sex,
+        blood_type: form.blood_type,
+        nationality: form.nationality,
         organs_pledged: form.organs_pledged,
         registering_hospital: form.registering_hospital,
         notes: `${form.cause_of_death}. Family contact: ${form.family_contact_name} ${form.family_contact_phone}. ${form.notes}`,
@@ -137,11 +145,48 @@ function DeceasedDonorWizard({ onBack }) {
               </select>
             </div>
             <div>
-              <label>Linked patient (optional)</label>
-              <select value={form.patient_id} onChange={(e) => setForm({ ...form, patient_id: e.target.value })}>
-                <option value="">— None —</option>
-                {patients.map((p) => <option key={p.id} value={p.id}>{p.full_name_en} · {p.national_id}</option>)}
+              <label>Full name</label>
+              <input
+                value={form.full_name}
+                onChange={(e) => setForm({ ...form, full_name: e.target.value })}
+                placeholder="e.g. Ahmad Al-Masri"
+              />
+            </div>
+            <div>
+              <label>National ID</label>
+              <input
+                value={form.national_id}
+                inputMode="numeric"
+                maxLength={10}
+                onChange={(e) => setForm({ ...form, national_id: e.target.value.replace(/\D/g, "") })}
+                placeholder="10-digit national ID"
+              />
+              {form.national_id && !nidValid && (
+                <p className="text-xs text-[var(--color-danger)] mt-1">National ID must be exactly 10 digits.</p>
+              )}
+            </div>
+            <div>
+              <label>Date of birth</label>
+              <input type="date" value={form.dob} onChange={(e) => setForm({ ...form, dob: e.target.value })} />
+            </div>
+            <div>
+              <label>Gender</label>
+              <select value={form.sex} onChange={(e) => setForm({ ...form, sex: e.target.value })}>
+                <option value="">— Select —</option>
+                <option value="M">Male</option>
+                <option value="F">Female</option>
               </select>
+            </div>
+            <div>
+              <label>Blood type</label>
+              <select value={form.blood_type} onChange={(e) => setForm({ ...form, blood_type: e.target.value })}>
+                <option value="">— Select —</option>
+                {BLOOD_TYPES.map((b) => <option key={b} value={b}>{b}</option>)}
+              </select>
+            </div>
+            <div>
+              <label>Nationality</label>
+              <input value={form.nationality} onChange={(e) => setForm({ ...form, nationality: e.target.value })} />
             </div>
             <div className="md:col-span-2">
               <label>Registering hospital</label>
@@ -165,11 +210,6 @@ function DeceasedDonorWizard({ onBack }) {
                 <li>Apnea test passed</li>
                 <li>Neuro consult recorded in patient timeline</li>
               </ul>
-              {form.patient_id && (
-                <Button size="sm" variant="secondary" to={`/app/brain-death/${form.patient_id}`} className="mt-3">
-                  Open brain-death checklist for this patient →
-                </Button>
-              )}
             </div>
           </div>
         )}
@@ -198,8 +238,9 @@ function DeceasedDonorWizard({ onBack }) {
             <p className="text-sm text-muted">Review the registration. The MoH coordinator will be alerted automatically.</p>
             <div className="mt-3 rounded-xl border border-border bg-bg p-4 text-sm space-y-1">
               <p><span className="text-muted">Kind:</span> {form.kind}</p>
+              <p><span className="text-muted">Donor:</span> {form.full_name || "—"} · {redactNationalId(form.national_id) || "—"}</p>
+              <p><span className="text-muted">Blood type:</span> {form.blood_type || "—"} · <span className="text-muted">Nationality:</span> {form.nationality || "—"}</p>
               <p><span className="text-muted">Hospital:</span> {hospitals.find((h) => String(h.id) === String(form.registering_hospital))?.name_en || "—"}</p>
-              <p><span className="text-muted">Linked patient:</span> {patients.find((p) => String(p.id) === String(form.patient_id))?.full_name_en || "—"}</p>
               <p><span className="text-muted">Organs:</span> {form.organs_pledged.join(", ")}</p>
               <p><span className="text-muted">Cause:</span> {form.cause_of_death}</p>
               <p><span className="text-muted">Family:</span> {form.family_contact_name} {form.family_contact_phone}</p>
@@ -214,7 +255,7 @@ function DeceasedDonorWizard({ onBack }) {
         <div className="mt-6 flex items-center justify-between">
           <Button variant="ghost" onClick={() => setStep(Math.max(0, step - 1))} disabled={step === 0}>{t("back")}</Button>
           {step < 4 ? (
-            <Button onClick={() => setStep(Math.min(4, step + 1))}>{t("next")} <Icon.ArrowRight /></Button>
+            <Button onClick={() => setStep(Math.min(4, step + 1))} disabled={step === 0 && !step0Valid}>{t("next")} <Icon.ArrowRight /></Button>
           ) : (
             <Button onClick={submit} disabled={!form.consent || busy}>
               {busy ? t("loading") : <>{t("finish")} <Icon.Check /></>}
@@ -306,7 +347,7 @@ function LivingDonorWizard({ onBack }) {
               <label>{t("living_donor_patient")}</label>
               <select value={form.donor_patient} onChange={(e) => setForm({ ...form, donor_patient: e.target.value })}>
                 <option value="">— {t("living_select_patient")} —</option>
-                {patients.map((p) => <option key={p.id} value={p.id}>{p.full_name_en} · {p.national_id}</option>)}
+                {patients.map((p) => <option key={p.id} value={p.id}>{p.full_name_en} · {redactNationalId(p.national_id)}</option>)}
               </select>
               <p className="text-xs text-muted mt-1">{t("living_donor_patient_hint")}</p>
             </div>

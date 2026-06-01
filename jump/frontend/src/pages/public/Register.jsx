@@ -31,8 +31,27 @@ export default function Register() {
 
   const labels = [t("portal_step1"), t("portal_step2"), t("portal_step3"), t("portal_step4")];
 
-  const next = () => setStep((s) => Math.min(3, s + 1));
   const back = () => setStep((s) => Math.max(0, s - 1));
+
+  function validateStep0() {
+    const required = (v) => (!v || !String(v).trim() ? "This field is required" : null);
+    return {
+      national_id: required(form.national_id) || validateNationalId(form.national_id),
+      full_name: required(form.full_name) || validateName(form.full_name),
+      email: required(form.email) || validateEmail(form.email),
+      dob: required(form.dob) || validateDob(form.dob),
+    };
+  }
+
+  const next = () => {
+    if (step === 0) {
+      const v = validateStep0();
+      setErrors(v);
+      if (Object.values(v).some(Boolean)) return;
+      setError("");
+    }
+    setStep((s) => Math.min(3, s + 1));
+  };
 
   function validateName(v) {
     // Public donor name accepts English OR Arabic letters.
@@ -187,17 +206,19 @@ export default function Register() {
         {step === 2 && (
           <div className="grid md:grid-cols-2 gap-4">
             <div>
-              <label>Family contact email</label>
-              <input type="email" value={form.family_email} onChange={(e)=>setForm({...form, family_email: e.target.value})} placeholder="family@example.jo" />
-              <p className="mt-2 text-xs text-muted">Jordanian law requires family consent at the moment of donation. Notify them now to spare them an impossible decision later.</p>
-            </div>
-            <div>
               <label>Notify my family on registration</label>
               <div className="flex gap-2 pt-1">
                 <button type="button" onClick={()=>setForm({...form, family_notified: true})} className={`flex-1 rounded-xl border px-3 py-2 text-sm ${form.family_notified ? "border-[var(--color-primary)] bg-[color-mix(in_oklch,var(--color-primary)_18%,var(--color-surface))]" : "border-border"}`}>{t("yes")}</button>
-                <button type="button" onClick={()=>setForm({...form, family_notified: false})} className={`flex-1 rounded-xl border px-3 py-2 text-sm ${!form.family_notified ? "border-[var(--color-primary)] bg-[color-mix(in_oklch,var(--color-primary)_18%,var(--color-surface))]" : "border-border"}`}>{t("no")}</button>
+                <button type="button" onClick={()=>setForm({...form, family_notified: false, family_email: ""})} className={`flex-1 rounded-xl border px-3 py-2 text-sm ${!form.family_notified ? "border-[var(--color-primary)] bg-[color-mix(in_oklch,var(--color-primary)_18%,var(--color-surface))]" : "border-border"}`}>{t("no")}</button>
               </div>
             </div>
+            {form.family_notified && (
+              <div>
+                <label>Family contact email</label>
+                <input type="email" value={form.family_email} onChange={(e)=>setForm({...form, family_email: e.target.value})} placeholder="family@example.jo" />
+                <p className="mt-2 text-xs text-muted">Jordanian law requires family consent at the moment of donation. Notify them now to spare them an impossible decision later.</p>
+              </div>
+            )}
           </div>
         )}
 

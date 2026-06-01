@@ -35,6 +35,13 @@ class DonorSerializer(serializers.ModelSerializer):
             "registering_hospital",
             "registering_hospital_name",
             "notes",
+            # Donor identity (Issue 5 — collected at registration, not via patient)
+            "full_name",
+            "national_id",
+            "dob",
+            "sex",
+            "blood_type",
+            "nationality",
             # Allocation-scoring clinical fields (all optional)
             "donor_age",
             "donor_height_cm",

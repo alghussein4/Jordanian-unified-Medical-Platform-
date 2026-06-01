@@ -44,6 +44,9 @@ class Document(models.Model):
         default="other",
         blank=True,
     )
+    # Set when any extracted field came back with confidence < 0.75, so the
+    # assigned doctor sees an "unclear extraction — please verify" badge.
+    has_unclear_fields = models.BooleanField(default=False)
 
     class Meta:
         ordering = ["-created_at"]
@@ -54,6 +57,8 @@ class ExtractedField(models.Model):
     field_key = models.CharField(max_length=64)
     field_value = models.CharField(max_length=512)
     confidence = models.FloatField(default=0.0)
+    # Where the value came from: "huggingface" (real inference) or "mock".
+    source = models.CharField(max_length=24, default="mock")
 
 
 class ImagingFinding(models.Model):

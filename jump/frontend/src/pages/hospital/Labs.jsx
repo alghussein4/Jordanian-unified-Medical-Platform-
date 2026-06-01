@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
-import { Card, Badge, BloodPill, PageHeader, LoadingBlock } from "../../components/UI";
+import { Card, BloodPill, PageHeader } from "../../components/UI";
 import { useT } from "../../lib/i18n";
 
 const ORDER = ["O+","O-","A+","A-","B+","B-","AB+","AB-"];
@@ -8,10 +8,9 @@ const ORDER = ["O+","O-","A+","A-","B+","B-","AB+","AB-"];
 export default function Labs() {
   const { t } = useT();
   const [snapshots, setSnapshots] = useState([]);
-  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    api.get("/surveillance/hospitals").then((r) => setSnapshots(r.data)).finally(()=>setLoading(false));
+    api.get("/surveillance/hospitals").then((r) => setSnapshots(r.data)).catch(()=>{});
   }, []);
 
   const totals = useMemo(() => {
@@ -26,9 +25,9 @@ export default function Labs() {
 
   return (
     <div>
-      <PageHeader title={t("nav_capacity")} subtitle="ICU beds, blood supply, and surgical readiness across Jordanian transplant hospitals." />
+      <PageHeader title={t("nav_capacity")} subtitle="National blood supply across Jordanian transplant hospitals." />
 
-      <Card className="mb-4">
+      <Card>
         <h2 className="display text-lg font-semibold mb-3">National blood supply</h2>
         <div className="grid grid-cols-4 md:grid-cols-8 gap-3">
           {ORDER.map((b) => (
@@ -39,36 +38,6 @@ export default function Labs() {
             </div>
           ))}
         </div>
-      </Card>
-
-      <Card padded={false}>
-        <h2 className="display text-lg font-semibold p-4 border-b border-border">By hospital</h2>
-        {loading ? <div className="p-5"><LoadingBlock /></div> : (
-          <div className="overflow-x-auto">
-            <table className="min-w-full text-sm">
-              <thead className="text-left text-xs uppercase tracking-wider text-muted bg-elevated">
-                <tr>
-                  <th className="px-4 py-3">Hospital</th>
-                  <th className="px-4 py-3">Governorate</th>
-                  <th className="px-4 py-3">Surgical team</th>
-                  <th className="px-4 py-3 text-right">ICU beds</th>
-                  {ORDER.map((b)=>(<th key={b} className="px-2 py-3 text-right">{b}</th>))}
-                </tr>
-              </thead>
-              <tbody>
-                {snapshots.map((s) => (
-                  <tr key={s.id} className="border-t border-border">
-                    <td className="px-4 py-3 font-medium">{s.hospital_name}</td>
-                    <td className="px-4 py-3">{s.governorate}</td>
-                    <td className="px-4 py-3">{s.surgical_team_available ? <Badge tone="success">Available</Badge> : <Badge tone="warning">Off</Badge>}</td>
-                    <td className="px-4 py-3 text-right mono">{s.icu_beds_available}</td>
-                    {ORDER.map((b)=>(<td key={b} className="px-2 py-3 text-right mono">{s.blood_supply?.[b] || 0}</td>))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
       </Card>
     </div>
   );

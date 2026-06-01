@@ -29,12 +29,42 @@ MATCH_STATUS = (
     ("awaiting_family", "Awaiting Family"),
     ("approved", "Approved"),
     ("connected", "Connected"),
-    ("expired", "Expired"),
+    ("expired", "No longer viable"),
     ("cancelled", "Cancelled"),
 )
 ORGAN = (
     ("kidney", "Kidney"),
     ("liver", "Liver"),
+)
+
+# Deceased-donor cause of death (UNOS-style categories).
+CAUSE_OF_DEATH_CHOICES = (
+    ("cva", "Cerebrovascular Accident / Stroke"),
+    ("tbi", "Traumatic Brain Injury"),
+    ("anoxia", "Anoxia"),
+    ("cns_tumor", "CNS Tumor"),
+    ("other", "Other"),
+)
+
+CONSENT_TYPE_CHOICES = (
+    ("registry", "National Donor Registry"),
+    ("family", "Family Authorization"),
+    ("donor_card", "Signed Donor Card"),
+)
+
+DONOR_SEX_CHOICES = (("M", "Male"), ("F", "Female"))
+
+DONOR_BLOOD_TYPES = (
+    ("A+", "A+"), ("A-", "A-"),
+    ("B+", "B+"), ("B-", "B-"),
+    ("AB+", "AB+"), ("AB-", "AB-"),
+    ("O+", "O+"), ("O-", "O-"),
+)
+
+SEROLOGY_CHOICES = (
+    ("positive", "Positive"),
+    ("negative", "Negative"),
+    ("unknown", "Unknown"),
 )
 
 
@@ -69,6 +99,43 @@ class Donor(models.Model):
     # HLA tissue type for crossmatch. Stored as
     # {"A": ["A1","A2"], "B": ["B7","B8"], "DR": ["DR15","DR4"]}.
     donor_hla_profile = models.JSONField(default=dict, blank=True)
+
+    # ── Donor's own identity (Issue 5) ──
+    # A donor is registered as a person in their own right rather than being
+    # selected from the patient list. All optional so existing rows (which
+    # link to a Patient) remain valid.
+    full_name = models.CharField(max_length=200, blank=True, default="")
+    national_id = models.CharField(max_length=20, blank=True, default="")
+    dob = models.DateField(null=True, blank=True)
+    sex = models.CharField(max_length=1, choices=DONOR_SEX_CHOICES, blank=True, default="")
+    blood_type = models.CharField(max_length=4, choices=DONOR_BLOOD_TYPES, blank=True, default="")
+    nationality = models.CharField(max_length=64, blank=True, default="Jordanian")
+
+    # ── UNOS-style deceased-donor clinical detail ──
+    cause_of_death = models.CharField(
+        max_length=16, choices=CAUSE_OF_DEATH_CHOICES, blank=True, default=""
+    )
+    brain_death_declared_at = models.DateTimeField(null=True, blank=True)
+    cold_ischemia_start = models.DateTimeField(null=True, blank=True)
+    # Per-organ viability score 0–100, e.g. {"kidney": 88, "liver": 74}.
+    organ_viability_scores = models.JSONField(default=dict, blank=True)
+    procurement_hospital = models.ForeignKey(
+        "accounts.Hospital",
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="procured_donors",
+    )
+    extraction_team_lead = models.CharField(max_length=200, blank=True, default="")
+    consent_type = models.CharField(
+        max_length=16, choices=CONSENT_TYPE_CHOICES, blank=True, default=""
+    )
+    family_contact_name = models.CharField(max_length=200, blank=True, default="")
+    family_contact_phone = models.CharField(max_length=40, blank=True, default="")
+    # Serology (donor_hcv_positive above kept for KDPI back-compat).
+    donor_cmv_status = models.CharField(max_length=10, choices=SEROLOGY_CHOICES, blank=True, default="")
+    donor_ebv_status = models.CharField(max_length=10, choices=SEROLOGY_CHOICES, blank=True, default="")
+    donor_hbsag = models.CharField(max_length=10, choices=SEROLOGY_CHOICES, blank=True, default="")
+    donor_hiv_ab = models.CharField(max_length=10, choices=SEROLOGY_CHOICES, blank=True, default="")
 
     class Meta:
         ordering = ["-registered_at"]
