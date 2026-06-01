@@ -151,6 +151,13 @@ class PatientPortalSerializer(serializers.ModelSerializer):
             "id", "national_id", "full_name_en", "full_name_ar",
             "dob", "blood_type", "sex", "governorate",
             "hospital", "created_at",
+            # Patient-safe clinical summary (read-only). Operational / sensitive
+            # fields (HLA typing, PRA, crossmatch, serology, neurologist
+            # assignment, donor / brain-death workflow) deliberately stay
+            # staff-only and are NOT exposed here.
+            "primary_diagnosis", "secondary_diagnoses", "unos_status",
+            "waiting_list_since", "gfr", "meld_score",
+            "current_medications", "allergies", "referring_physician",
         )
         read_only_fields = fields
 

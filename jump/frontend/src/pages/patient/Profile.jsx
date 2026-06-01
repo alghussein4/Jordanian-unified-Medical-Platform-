@@ -43,6 +43,7 @@ export default function PatientProfile() {
   }
 
   const name = lang === "ar" && profile.full_name_ar ? profile.full_name_ar : profile.full_name_en;
+  const list = (arr) => (Array.isArray(arr) && arr.length ? arr.join(", ") : null);
 
   return (
     <div>
@@ -122,6 +123,50 @@ export default function PatientProfile() {
           </div>
         </Card>
 
+      </div>
+
+      {/* Clinical summary — patient-safe subset (staff-only fields excluded) */}
+      <div className="mt-4">
+        <Card>
+          <div className="flex items-center gap-3 mb-4 pb-4 border-b border-border">
+            <span className="inline-flex rounded-2xl p-3 bg-[color-mix(in_oklch,var(--color-primary)_14%,var(--color-surface))] text-[var(--color-primary)]">
+              <Icon.Doc />
+            </span>
+            <div>
+              <p className="font-semibold display">{t("patient_clinical_title")}</p>
+              <p className="text-xs text-muted">{t("patient_clinical_sub")}</p>
+            </div>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-x-8">
+            <ul>
+              <InfoRow label={t("patient_field_diagnosis")} value={profile.primary_diagnosis || null} />
+              <InfoRow label={t("patient_field_secondary")} value={list(profile.secondary_diagnoses)} />
+              <InfoRow label={t("patient_field_unos")} value={profile.unos_status || null} />
+              <InfoRow
+                label={t("patient_field_waiting_since")}
+                value={profile.waiting_list_since ? new Date(profile.waiting_list_since).toLocaleDateString() : null}
+              />
+            </ul>
+            <ul>
+              <InfoRow
+                label={t("patient_field_gfr")}
+                value={profile.gfr != null ? `${profile.gfr} mL/min/1.73m²` : null}
+              />
+              <InfoRow label={t("patient_field_meld")} value={profile.meld_score != null ? profile.meld_score : null} />
+              <InfoRow label={t("patient_field_medications")} value={list(profile.current_medications)} />
+              <InfoRow label={t("patient_field_allergies")} value={list(profile.allergies)} />
+              <InfoRow label={t("patient_field_referring")} value={profile.referring_physician || null} />
+            </ul>
+          </div>
+
+          <div className="mt-4 rounded-xl border border-border bg-[color-mix(in_oklch,var(--color-warning)_10%,var(--color-surface))] p-4">
+            <div className="flex items-start gap-2">
+              <Icon.Info className="text-[var(--color-warning)] shrink-0 mt-0.5" />
+              <p className="text-xs text-muted leading-relaxed">{t("patient_clinical_note")}</p>
+            </div>
+          </div>
+        </Card>
       </div>
     </div>
   );
