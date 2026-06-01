@@ -1,0 +1,795 @@
+name: Lint Grafana dashboards
+
+on:
+  pull_request:
+    paths:
+      - "jump/backend/ops/grafana/**"
+      - "jump/backend/ops/check_exported_metrics.py"
+      # The uid/title + gridPos structural lints now live in this shared
+      # module and its unit-test guard, so a change to either must re-run
+      # the workflow that runs them.
+      - "jump/backend/ops/check_dashboard_layout.py"
+      - "jump/backend/apps/common/tests/test_dashboard_layout_check.py"
+      # A metric renamed/removed here can leave a panel that parses clean
+      # but shows "No data" forever, so changes to the registry must
+      # re-run this lint even when no dashboard is touched in the same PR.
+      # The label-selector job below also validates panel selectors against
+      # the labels the backend metrics, scrape job, and rule files emit, so
+      # a rename in any of those sources must re-run this workflow too —
+      # otherwise the very change that breaks a panel selector (e.g. a
+      # scrape-label value rename) would slip through because it never
+      # triggered the lint.
+      - "jump/backend/apps/common/metrics.py"
+      - "jump/backend/ops/prometheus/scrape.yml"
+      - "jump/backend/ops/prometheus/audit_alerts.yml"
+      - ".github/workflows/grafana-dashboard-lint.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "jump/backend/ops/grafana/**"
+      - "jump/backend/ops/check_exported_metrics.py"
+      - "jump/backend/ops/check_dashboard_layout.py"
+      - "jump/backend/apps/common/tests/test_dashboard_layout_check.py"
+      - "jump/backend/apps/common/metrics.py"
+      - "jump/backend/ops/prometheus/scrape.yml"
+      - "jump/backend/ops/prometheus/audit_alerts.yml"
+      - ".github/workflows/grafana-dashboard-lint.yml"
+
+jobs:
+  dashboard-json-and-promql:
+    name: Parse JSON and PromQL
+    runs-on: ubuntu-latest
+    env:
+      # Pin promtool to the same version the sibling Prometheus-rules
+      # lint uses, so a Prometheus release that tightens its parser
+      # does not silently start failing this job on unrelated PRs.
+      # Bump deliberately, alongside the staging Prometheus.
+      PROMETHEUS_VERSION: "2.55.1"
+      DASHBOARD_DIR: "jump/backend/ops/grafana"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install promtool
+        run: |
+          set -euo pipefail
+          curl -sSL -o /tmp/prom.tar.gz \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
+          tar -xzf /tmp/prom.tar.gz -C /tmp
+          sudo install -m 0755 "/tmp/prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool" /usr/local/bin/promtool
+          promtool --version
+
+      - name: Lint every dashboard JSON and its panel expressions
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import sys
+
+          dashboard_dir = pathlib.Path(os.environ["DASHBOARD_DIR"])
+          # Sort so the lint order is deterministic across runs — makes
+          # failure output diff-friendly when a PR adds a dashboard.
+          dashboard_paths = sorted(dashboard_dir.glob("*.json"))
+
+          if not dashboard_paths:
+              # Fail loudly rather than silently passing — an empty
+              # grafana/ directory is the exact failure mode this lint
+              # is meant to prevent recreating.
+              print(
+                  f"::error::No dashboards found under {dashboard_dir}/*.json. "
+                  "If dashboards were intentionally removed, also remove this "
+                  "workflow; otherwise this lint would silently pass forever.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          # Grafana panels can nest inside row panels (panel.type == "row"
+          # with its own panels[]). Walk recursively so nothing slips past
+          # the lint just because someone grouped panels under a row later.
+          def walk_panels(panels):
+              for panel in panels or []:
+                  yield panel
+                  yield from walk_panels(panel.get("panels"))
+
+          failures = []
+          for dashboard_path in dashboard_paths:
+              print(f"::group::{dashboard_path}")
+              try:
+                  try:
+                      dashboard = json.loads(dashboard_path.read_text())
+                  except json.JSONDecodeError as e:
+                      print(f"::error file={dashboard_path}::Invalid JSON: {e}", file=sys.stderr)
+                      failures.append(str(dashboard_path))
+                      continue
+
+                  expressions = []
+                  for panel in walk_panels(dashboard.get("panels")):
+                      panel_title = panel.get("title", "<untitled>")
+                      panel_id = panel.get("id", "?")
+                      for target in panel.get("targets") or []:
+                          expr = target.get("expr")
+                          if not expr or not isinstance(expr, str):
+                              # Non-Prometheus datasources (e.g. annotations
+                              # from a different backend) won't have a PromQL
+                              # expr. Skip rather than fail — this lint is
+                              # scoped to PromQL.
+                              continue
+                          ref_id = target.get("refId", "?")
+                          expressions.append(
+                              {
+                                  "panel_id": panel_id,
+                                  "panel_title": panel_title,
+                                  "ref_id": ref_id,
+                                  "expr": expr,
+                              }
+                          )
+
+                  if not expressions:
+                      print(
+                          f"::error file={dashboard_path}::No PromQL expressions found. "
+                          "Expected at least one panel target with an `expr` field.",
+                          file=sys.stderr,
+                      )
+                      failures.append(str(dashboard_path))
+                      continue
+
+                  print(f"Found {len(expressions)} PromQL expression(s) in {dashboard_path}:")
+                  for e in expressions:
+                      print(f"  panel #{e['panel_id']} {e['panel_title']!r} [{e['ref_id']}]: {e['expr']}")
+
+                  # Synthesize a Prometheus rule file containing one recording
+                  # rule per panel expression and lint it with
+                  # `promtool check rules`. This piggybacks on promtool's
+                  # PromQL parser without needing a live Prometheus server,
+                  # and gives us the same parse-time guarantees the sibling
+                  # rule-file lint already provides.
+                  rules = []
+                  for i, e in enumerate(expressions):
+                      rules.append(
+                          {
+                              # Recording-rule names must match
+                              # [a-zA-Z_:][a-zA-Z0-9_:]*. Keep it boring and
+                              # deterministic so a failure message is easy to
+                              # map back to the panel.
+                              "record": f"dashboard_lint:panel_{i}",
+                              "expr": e["expr"],
+                              "labels": {
+                                  "panel_id": str(e["panel_id"]),
+                                  "ref_id": str(e["ref_id"]),
+                              },
+                          }
+                      )
+
+                  synthetic = {
+                      "groups": [
+                          {
+                              # Include the dashboard stem in the group name
+                              # so a `promtool check rules` failure message
+                              # attributes the bad expression to the right
+                              # file when more than one dashboard is linted.
+                              "name": f"grafana-dashboard-promql-lint:{dashboard_path.stem}",
+                              "rules": rules,
+                          }
+                      ]
+                  }
+
+                  out_path = pathlib.Path(f"/tmp/dashboard_synthetic_rules__{dashboard_path.stem}.yml")
+                  # YAML is a superset of JSON for this shape, so dumping JSON
+                  # is a valid YAML document and avoids a PyYAML dependency.
+                  out_path.write_text(json.dumps(synthetic, indent=2))
+                  print(f"Wrote synthetic rule file to {out_path}")
+
+                  result = subprocess.run(
+                      ["promtool", "check", "rules", str(out_path)],
+                      capture_output=True,
+                      text=True,
+                  )
+                  sys.stdout.write(result.stdout)
+                  sys.stderr.write(result.stderr)
+                  if result.returncode != 0:
+                      print(
+                          f"::error file={dashboard_path}::promtool check rules failed "
+                          f"(exit {result.returncode}). See log above for the offending expression.",
+                          file=sys.stderr,
+                      )
+                      failures.append(str(dashboard_path))
+              finally:
+                  print("::endgroup::")
+
+          if failures:
+              print(
+                  f"::error::Dashboard lint failed for {len(failures)} file(s): "
+                  + ", ".join(failures),
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print(f"All {len(dashboard_paths)} dashboard(s) passed lint.")
+          PY
+
+  dashboard-uid-title-unique:
+    name: Dashboard uid and title are unique
+    runs-on: ubuntu-latest
+    env:
+      DASHBOARD_DIR: "jump/backend/ops/grafana"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Assert no two dashboards share a uid or title
+        # The logic lives in the shared, unit-tested module
+        # jump/backend/ops/check_dashboard_layout.py (guarded by
+        # apps/common/tests/test_dashboard_layout_check.py and the
+        # dashboard-layout-checks-tested job below) so a refactor that
+        # silently breaks it fails the PR instead of passing on the
+        # current clean dashboard.
+        run: python jump/backend/ops/check_dashboard_layout.py --dashboards-dir "$DASHBOARD_DIR" --check uid-title
+
+  dashboard-panel-gridpos-no-overlap:
+    name: No two panels share a grid slot
+    runs-on: ubuntu-latest
+    env:
+      DASHBOARD_DIR: "jump/backend/ops/grafana"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Assert no two panels in a dashboard have overlapping gridPos
+        # The logic lives in the shared, unit-tested module
+        # jump/backend/ops/check_dashboard_layout.py (guarded by
+        # apps/common/tests/test_dashboard_layout_check.py and the
+        # dashboard-layout-checks-tested job below) so a refactor that
+        # inverts the overlap comparison or stops walking row children
+        # fails the PR instead of passing on the current clean dashboard.
+        run: python jump/backend/ops/check_dashboard_layout.py --dashboards-dir "$DASHBOARD_DIR" --check gridpos
+
+  dashboard-panel-id-refid-unique:
+    name: Panel ids and target refIds are unique
+    runs-on: ubuntu-latest
+    env:
+      DASHBOARD_DIR: "jump/backend/ops/grafana"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Assert no panel id collisions and no refId reuse within a panel
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import collections
+          import json
+          import os
+          import pathlib
+          import sys
+
+          dashboard_dir = pathlib.Path(os.environ["DASHBOARD_DIR"])
+          # Same discovery + ordering as the sibling jobs so all the
+          # dashboard lints agree on which files are in scope and the
+          # failure output is deterministic across runs.
+          dashboard_paths = sorted(dashboard_dir.glob("*.json"))
+
+          if not dashboard_paths:
+              # Mirror the other jobs: an empty grafana/ directory is a
+              # failure, not a silent pass, so this lint cannot green on an
+              # empty tree even though it runs independently.
+              print(
+                  f"::error::No dashboards found under {dashboard_dir}/*.json. "
+                  "If dashboards were intentionally removed, also remove this "
+                  "workflow; otherwise this lint would silently pass forever.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          # Grafana panels can nest inside row panels (panel.type == "row"
+          # with its own panels[]). Walk recursively so a panel grouped
+          # under a row later is still subject to the id-collision check.
+          def walk_panels(panels):
+              for panel in panels or []:
+                  yield panel
+                  yield from walk_panels(panel.get("panels"))
+
+          failures = []
+          for dashboard_path in dashboard_paths:
+              try:
+                  dashboard = json.loads(dashboard_path.read_text())
+              except json.JSONDecodeError as e:
+                  # The parse job is the canonical owner of JSON-validity
+                  # errors; flag it here too so this job does not crash on
+                  # a malformed file, but let both jobs fail the PR.
+                  print(f"::error file={dashboard_path}::Invalid JSON: {e}", file=sys.stderr)
+                  failures.append(str(dashboard_path))
+                  continue
+
+              # Panel id must be unique *within* the dashboard. Grafana keys
+              # panels by id internally, so two panels sharing one collide on
+              # legend/series state and break transformations that reference a
+              # panel by id — and it surfaces as silent misbehaviour, not an
+              # import error.
+              panel_ids = collections.defaultdict(list)
+              for panel in walk_panels(dashboard.get("panels")):
+                  panel_id = panel.get("id")
+                  panel_title = panel.get("title", "<untitled>")
+                  if panel_id is None:
+                      # A missing id means Grafana assigns one on import,
+                      # which is non-deterministic and defeats the point of
+                      # version-controlling the panel layout. Require one.
+                      print(
+                          f"::error file={dashboard_path}::Panel {panel_title!r} "
+                          "is missing an `id`. Give every panel a stable, "
+                          "unique integer id.",
+                          file=sys.stderr,
+                      )
+                      failures.append(str(dashboard_path))
+                      continue
+                  panel_ids[panel_id].append(panel_title)
+
+                  # refId must be unique *within* a panel's targets. Grafana
+                  # keys each target by refId; two targets sharing one means
+                  # the second silently shadows the first (one series quietly
+                  # disappears, and transformations that name the refId pick
+                  # an ambiguous input).
+                  ref_ids = collections.defaultdict(int)
+                  for target in panel.get("targets") or []:
+                      ref_id = target.get("refId")
+                      if ref_id is None:
+                          # Don't fail on a missing refId here — a target
+                          # without one is a separate concern and the PromQL
+                          # parse job already exercises target shape. Only
+                          # the *collision* is this lint's responsibility.
+                          continue
+                      ref_ids[ref_id] += 1
+                  dup_ref_ids = sorted(r for r, n in ref_ids.items() if n > 1)
+                  if dup_ref_ids:
+                      for ref_id in dup_ref_ids:
+                          print(
+                              f"::error file={dashboard_path}::Panel #{panel_id} "
+                              f"{panel_title!r} reuses refId {ref_id!r} across "
+                              f"{ref_ids[ref_id]} targets. Give each target in a "
+                              "panel a distinct refId.",
+                              file=sys.stderr,
+                          )
+                      failures.append(str(dashboard_path))
+
+              for panel_id, titles in sorted(
+                  panel_ids.items(), key=lambda kv: str(kv[0])
+              ):
+                  if len(titles) > 1:
+                      print(
+                          f"::error file={dashboard_path}::Panel id {panel_id} is "
+                          f"shared by {len(titles)} panels: "
+                          + ", ".join(repr(t) for t in titles)
+                          + ". Give each panel a unique id.",
+                          file=sys.stderr,
+                      )
+                      failures.append(str(dashboard_path))
+
+          if failures:
+              # De-dup so a file with both a panel-id clash and a refId reuse
+              # is only listed once in the summary line.
+              unique_failures = sorted(set(failures))
+              print(
+                  f"::error::Panel id / refId lint failed for "
+                  f"{len(unique_failures)} file(s): " + ", ".join(unique_failures),
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print(
+              f"All {len(dashboard_paths)} dashboard(s) have unique panel ids "
+              "and per-panel refIds."
+          )
+          PY
+
+  dashboard-metric-names-exported:
+    name: Panel metrics actually exported by backend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install prometheus_client and PyYAML
+        run: |
+          set -euo pipefail
+          # Pin to the version the backend ships (see jump/backend/requirements.txt)
+          # so the metric-family naming behaviour we introspect matches what the
+          # backend actually exposes at runtime. PyYAML is pulled in because the
+          # shared checker also parses Prometheus rule files; the --dashboards
+          # mode used here does not read any YAML itself.
+          pip install "prometheus-client==0.20.0" "PyYAML==6.0.3"
+
+      - name: Assert every panel metric is exported by the backend
+        # The extractor + registry-walk lives in the shared checker
+        # jump/backend/ops/check_exported_metrics.py so the Grafana panels
+        # and the Prometheus alert/recording rules are validated against the
+        # backend's exported metric set by exactly the same logic. A counter
+        # renamed in apps/common/metrics.py that forgets to update a panel
+        # here is caught in CI instead of going silent ("No data" forever).
+        run: python jump/backend/ops/check_exported_metrics.py --dashboards
+
+  dashboard-label-selectors-emitted:
+    name: Panel label selectors actually emitted
+    runs-on: ubuntu-latest
+    env:
+      DASHBOARD: "jump/backend/ops/grafana/audit_trail_dashboard.json"
+      METRICS_MODULE: "jump/backend/apps/common/metrics.py"
+      SCRAPE_FILE: "jump/backend/ops/prometheus/scrape.yml"
+      RULE_FILES: "jump/backend/ops/prometheus/audit_alerts.yml"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install prometheus_client and PyYAML
+        run: |
+          set -euo pipefail
+          # prometheus-client is pinned to the version the backend ships (see
+          # jump/backend/requirements.txt) so the label-name set we introspect
+          # matches what the backend actually exposes. PyYAML parses the scrape
+          # job and rule files; pin it so a future PyYAML release that changes
+          # parsing behaviour does not silently shift this lint.
+          pip install "prometheus-client==0.20.0" "PyYAML==6.0.3"
+
+      - name: Assert every panel label selector is emitted by something
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import importlib.util
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+
+          import yaml
+
+          # The exported-metrics sibling job closes the gap on the metric-NAME
+          # axis (a panel referencing a metric the backend no longer emits). A
+          # panel can still go silently blank on the label-SELECTOR axis: the
+          # metric is exported but a `label="value"` matcher no longer matches
+          # anything — e.g. `service="jump-backend"` after the scrape job's
+          # static label value is renamed, or a typo'd label name. This job
+          # checks each selector pair against the labels (and, where the value
+          # set is closed, the values) that the backend metrics, the scrape
+          # job, and the rule files actually attach.
+
+          # ---- 1. Per-metric label NAMES from apps/common/metrics.py ----
+          #
+          # Counter labelnames are NOT universal. `action`/`entity_type` only
+          # exist on audit_record_failures_total; `alert_name`/`severity` only
+          # on audit_canary_webhook_failures_total; the probe counters carry no
+          # labels at all. Validating each panel selector against the GLOBAL
+          # union of every emitted label name lets a panel filter one metric on
+          # another metric's label and still pass — e.g.
+          # audit_record_failures_total{alert_name="x"} matches nothing because
+          # alert_name lives on a *different* counter, yet alert_name is a
+          # "known" label globally. So we map each metric NAME to the set of
+          # labelnames THAT metric actually carries and, in step 4, validate
+          # each selector against the metric it filters in the same expr.
+          #
+          # Importing the module (rather than grepping for `labelnames=`) means
+          # we read the real declared label sets, including any added later, and
+          # keeps this agnostic to the metric type (Counter today, maybe Gauge
+          # tomorrow). prometheus_client stores a counter's base name on
+          # `_name` WITHOUT the `_total` suffix that the exposed time series
+          # carries and that the dashboard exprs use, so register each labelset
+          # under every name the series can appear as.
+          metrics_path = pathlib.Path(os.environ["METRICS_MODULE"])
+          spec = importlib.util.spec_from_file_location(
+              "jump_backend_metrics", metrics_path
+          )
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+
+          metric_own_labels: dict[str, set[str]] = {}
+          all_counter_labels: set[str] = set()
+          for obj in vars(module).values():
+              # Every prometheus_client metric wrapper stores its declared
+              # label names on `_labelnames` (an empty tuple for an unlabelled
+              # counter); the presence of the attribute is what marks a real
+              # metric instance vs. an unrelated module global.
+              if not hasattr(obj, "_labelnames"):
+                  continue
+              base = getattr(obj, "_name", None)
+              if not base:
+                  continue
+              labels = set(getattr(obj, "_labelnames", ()) or ())
+              all_counter_labels.update(labels)
+              names = {base}
+              if getattr(obj, "_type", None) == "counter":
+                  # A Counter's exposed series carry the `_total` suffix (and
+                  # `_created` is its companion timestamp gauge); panels filter
+                  # the `_total` series, so register the labelset under it too.
+                  names.add(f"{base}_total")
+                  names.add(f"{base}_created")
+              for n in names:
+                  metric_own_labels.setdefault(n, set()).update(labels)
+
+          # ---- 2. Universal labels every series gets (scrape + rules) ----
+          #
+          # Unlike counter labelnames, these attach to series regardless of
+          # which metric they belong to: the scrape job's static_configs labels
+          # plus `job`/`instance`, and the rule files' per-rule `labels:`
+          # blocks. They are valid on ANY metric, so step 4 adds them to every
+          # metric's allowed set. Where the value is a FIXED, enumerable string
+          # we record it so `=` matchers can be value-checked too — this is
+          # what catches the scrape-label-value-rename case.
+          universal_dynamic: set[str] = set()
+          closed_values: dict[str, set[str]] = {}
+
+          def add_closed(name: str, value: str) -> None:
+              closed_values.setdefault(name, set()).add(value)
+
+          scrape_path = pathlib.Path(os.environ["SCRAPE_FILE"])
+          scrape = yaml.safe_load(scrape_path.read_text()) or {}
+          for job in scrape.get("scrape_configs") or []:
+              job_name = job.get("job_name")
+              if job_name:
+                  # Prometheus attaches `job=<job_name>` to every series.
+                  add_closed("job", str(job_name))
+              for static_config in job.get("static_configs") or []:
+                  for name, value in (static_config.get("labels") or {}).items():
+                      add_closed(str(name), str(value))
+              for relabel in job.get("relabel_configs") or []:
+                  # A relabel target (e.g. `instance` from __address__) is a
+                  # real, universal label name but its value is computed at
+                  # scrape time, so treat it as open-valued: validate the name,
+                  # not the value.
+                  target_label = relabel.get("target_label")
+                  if target_label:
+                      universal_dynamic.add(str(target_label))
+
+          rule_files = [
+              p.strip()
+              for p in os.environ["RULE_FILES"].split(",")
+              if p.strip()
+          ]
+          for rule_file in rule_files:
+              doc = yaml.safe_load(pathlib.Path(rule_file).read_text()) or {}
+              for group in doc.get("groups") or []:
+                  for rule in group.get("rules") or []:
+                      for name, value in (rule.get("labels") or {}).items():
+                          add_closed(str(name), str(value))
+
+          # Labels valid on EVERY series, by name. `instance`/`job` are
+          # belt-and-suspenders in case the scrape config ever drops them.
+          universal_names = universal_dynamic | set(closed_values) | {"instance", "job"}
+
+          # Global union, used only as the fallback for a selector we cannot
+          # tie to a known backend counter (see step 4).
+          known_names = universal_names | all_counter_labels
+
+          if not metric_own_labels or not known_names:
+              print(
+                  "::error::No emitted metric/label names discovered from "
+                  "metrics, scrape, or rule files — did the introspection "
+                  "regress?",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print(f"Discovered {len(metric_own_labels)} metric name(s) with own labels:")
+          for metric in sorted(metric_own_labels):
+              own = ", ".join(sorted(metric_own_labels[metric])) or "(no own labels)"
+              print(f"  - {metric}: {own}")
+          print(f"Discovered {len(universal_names)} universal label name(s):")
+          for name in sorted(universal_names):
+              if name in closed_values and name not in universal_dynamic:
+                  print(f"  - {name} = {{{', '.join(sorted(closed_values[name]))}}}")
+              else:
+                  print(f"  - {name} (any value)")
+
+          # ---- 3. Extract (metric, {label op "value"}) pairs from each panel -
+          #
+          # A PromQL instant-vector selector is `metric_name{matchers}` (or, in
+          # the rarer form, `{__name__="metric_name", matchers}`). To validate a
+          # selector against the labels THAT metric carries we must capture the
+          # metric name attached to each `{...}` block, not just the matchers.
+          # The metric name is the identifier immediately to the left of the
+          # opening brace; if there isn't one we fall back to an inline
+          # `__name__="..."` matcher, and if neither is present the block is
+          # left metric-less (validated against the global union in step 4).
+          #
+          # Only the `=` exact-match operator constrains a series to a single
+          # value, so value validation is limited to `=`; `!=`, `=~`, `!~` only
+          # need a valid label NAME (a regex/negative matcher against an absent
+          # label is a no-op, but a name typo there is still worth flagging).
+          SELECTOR_BLOCK = re.compile(r"([a-zA-Z_:][a-zA-Z0-9_:]*)?\s*\{([^}]*)\}")
+          MATCHER = re.compile(
+              r'([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!=|!~|=)\s*"((?:[^"\\]|\\.)*)"'
+          )
+
+          def selectors_in(expr: str):
+              for block_match in SELECTOR_BLOCK.finditer(expr):
+                  metric = block_match.group(1) or None
+                  matchers = MATCHER.findall(block_match.group(2))
+                  if metric is None:
+                      # No leading metric name — recover it from an inline
+                      # __name__="metric" exact matcher if the expr uses that
+                      # form, so the selector can still be tied to a metric.
+                      for m_name, m_op, m_value in matchers:
+                          if m_name == "__name__" and m_op == "=":
+                              metric = m_value
+                              break
+                  for name, op, value in matchers:
+                      yield metric, name, op, value
+
+          dashboard_path = pathlib.Path(os.environ["DASHBOARD"])
+          dashboard = json.loads(dashboard_path.read_text())
+
+          def walk_panels(panels):
+              for panel in panels or []:
+                  yield panel
+                  yield from walk_panels(panel.get("panels"))
+
+          selectors = []  # (panel_id, title, ref_id, expr, metric, name, op, value)
+          for panel in walk_panels(dashboard.get("panels")):
+              for target in panel.get("targets") or []:
+                  expr = target.get("expr")
+                  if not expr or not isinstance(expr, str):
+                      continue
+                  for metric, name, op, value in selectors_in(expr):
+                      selectors.append(
+                          (
+                              panel.get("id", "?"),
+                              panel.get("title", "<untitled>"),
+                              target.get("refId", "?"),
+                              expr,
+                              metric,
+                              name,
+                              op,
+                              value,
+                          )
+                      )
+
+          if not selectors:
+              print(
+                  f"::error::No label selectors extracted from any panel expr "
+                  f"in {dashboard_path}. Either no panel filters by label "
+                  "(unexpected for this dashboard) or the extractor regressed.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print(f"\nFound {len(selectors)} label selector(s) across panels:")
+          for panel_id, title, ref_id, _expr, metric, name, op, value in selectors:
+              on = f" on {metric}" if metric else ""
+              print(f"  panel #{panel_id} {title!r} [{ref_id}] -> {name}{op}{value!r}{on}")
+
+          # ---- 4. Validate each selector against the metric it filters --------
+          #
+          # For a selector that filters a KNOWN backend counter, the valid
+          # label names are that metric's own labelnames PLUS the universal
+          # scrape/rule labels every series gets — NOT the global union. This is
+          # what catches a panel that filters a metric on a label belonging to a
+          # different metric (e.g. audit_record_failures_total{alert_name="x"}).
+          # For a selector we cannot tie to a known counter (a bare selector, a
+          # recording-rule output, the synthetic `up` series, etc.) the
+          # metric-NAME axis is the sibling exported-metrics job's concern, so
+          # we fall back to the global union to avoid false-flagging a label some
+          # other series legitimately carries.
+          failures = []
+          for panel_id, title, ref_id, expr, metric, name, op, value in selectors:
+              if name.startswith("__"):
+                  # Internal labels like __name__ are not declared by the
+                  # backend / scrape / rules; skip rather than false-flag.
+                  continue
+
+              metric_known = metric is not None and metric in metric_own_labels
+              if metric_known:
+                  own_labels = metric_own_labels[metric]
+                  valid_names = universal_names | own_labels
+              else:
+                  # Unknown / unresolvable metric: name-axis handled elsewhere.
+                  own_labels = all_counter_labels
+                  valid_names = known_names
+
+              if name not in valid_names:
+                  if metric_known:
+                      own = ", ".join(sorted(own_labels)) or "(none)"
+                      why = (
+                          f"metric {metric!r} never carries label {name!r} — its "
+                          f"own labels are {{{own}}} plus universal scrape/rule "
+                          "labels; this selector matches no series"
+                      )
+                  else:
+                      why = "no metric, scrape job, or rule emits this label name"
+                  failures.append(
+                      (panel_id, title, ref_id, expr, name, op, value, why)
+                  )
+                  continue
+
+              # Value check (only `=` matchers). Validate the value only when it
+              # is genuinely closed for THIS series: a name that is the metric's
+              # own counter label or a relabel target has an open value set even
+              # if some rule pins one value, so skip those.
+              if (
+                  op == "="
+                  and name in closed_values
+                  and name not in universal_dynamic
+                  and name not in own_labels
+              ):
+                  if value not in closed_values[name]:
+                      known = ", ".join(sorted(closed_values[name]))
+                      failures.append(
+                          (panel_id, title, ref_id, expr, name, op, value,
+                           f"value not emitted; emitted value(s): {known}")
+                      )
+
+          if failures:
+              print(
+                  "\n::error::Dashboard panel(s) filter on a label/value the "
+                  "metric they query does not carry. Either a counter labelname, "
+                  "scrape-job static label, or rule label was renamed and the "
+                  "panel selector needs to follow, the selector typo'd a label "
+                  "name/value, or the panel filters one metric on a label that "
+                  "belongs to a different metric:",
+                  file=sys.stderr,
+              )
+              for panel_id, title, ref_id, expr, name, op, value, why in failures:
+                  print(
+                      f"::error file={dashboard_path}::"
+                      f"panel #{panel_id} {title!r} [{ref_id}] selector "
+                      f"{name}{op}{value!r} — {why}. expr: {expr}",
+                      file=sys.stderr,
+                  )
+              sys.exit(1)
+
+          print("\nAll panel label selectors match a label their metric emits.")
+          PY
+
+  dashboard-layout-checks-tested:
+    name: Layout-check logic is unit tested
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run the dashboard-layout check unit tests
+        # The uid/title-uniqueness and gridPos-overlap logic used by the
+        # dashboard-uid-title-unique and dashboard-panel-gridpos-no-overlap
+        # jobs lives in jump/backend/ops/check_dashboard_layout.py. Without
+        # this job a refactor that inverted the overlap comparison or stopped
+        # walking row children would pass CI on the current clean dashboard
+        # and silently stop catching the bugs those jobs exist to prevent.
+        # The test module is plain-stdlib unittest (no Django, no third-party
+        # deps) so it runs here with a bare python.
+        run: python jump/backend/apps/common/tests/test_dashboard_layout_check.py
