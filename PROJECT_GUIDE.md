@@ -35,9 +35,9 @@ Plus a few helper services: PostgreSQL (database), Redis (queue), Celery
 ├── scripts/          ← helper scripts run after code is merged
 ├── attached_assets/  ← documents you uploaded (prompts, screenshots)
 ├── .github/          ← GitHub-related config
-├── README.md         ← short project intro
-├── PROJECT.md        ← original product spec
-├── PROJECT_GUIDE.md  ← this file (the plain-language map)
+├── README.md            ← short project intro
+├── PROJECT_OVERVIEW.md  ← architecture & technical reference
+├── PROJECT_GUIDE.md     ← this file (the plain-language map)
 ├── requirements.txt  ← Python packages the backend needs
 ├── pyproject.toml    ← Python project metadata
 ├── uv.lock           ← exact pinned versions of Python packages
@@ -298,7 +298,7 @@ GitHub workflow definitions (CI). Not required to run the app.
 | `.env.example` | Template listing every environment variable the app understands (database URL, secret keys, AI keys, etc.). |
 | `.gitignore` | Files git should never track (build output, secrets, attached assets). |
 | `README.md` | Quick "what is this" intro. |
-| `PROJECT.md` | Original product spec / brief. |
+| `PROJECT_OVERVIEW.md` | Architecture & technical reference. |
 
 ---
 
