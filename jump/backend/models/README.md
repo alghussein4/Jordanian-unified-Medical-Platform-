@@ -1,41 +1,46 @@
 # Ultrasound segmentation weights
 
-The EchoCare ultrasound module (`apps/ultrasound`) loads a trained
-**MONAI SwinUNETR** checkpoint from this directory.
+The ultrasound module (`apps/ultrasound`) loads **MedSAM** via HuggingFace
+`transformers` (`SamModel`/`SamProcessor`) from `wanglab/medsam-vit-base`
+(Apache-2.0) — a SAM ViT-B fine-tuned on ~1.5M medical image/mask pairs. The
+checkpoint ships a complete encoder + decoder, so it produces real masks out of
+the box — no fine-tuning required.
 
 ## How to enable segmentation
 
-1. Place a checkpoint file here named:
+The model auto-downloads (~375MB) from HuggingFace on first use and is cached
+locally. To pre-cache it (recommended on the server / Railway so the first
+request is instant):
 
-   ```
-   models/echocare_pretrained.pt
-   ```
+```
+python models/download_medsam.py
+```
 
-   (or set `RECORDS_ULTRASOUND_WEIGHTS` to any path you prefer).
+Override the source with env vars if needed:
 
-2. If your checkpoint's encoder was trained with a non-default feature size, set
-   `RECORDS_ULTRASOUND_FEATURE_SIZE` to match it (default `48`).
+- `RECORDS_ULTRASOUND_MODEL` — HuggingFace repo id (default
+  `wanglab/medsam-vit-base`).
+- `RECORDS_ULTRASOUND_WEIGHTS` — path to a locally-saved model directory; used in
+  preference to the repo id when it exists.
 
-3. Restart the Django API. The Ultrasound page activates automatically and
-   `GET /api/v1/ultrasound/health/` reports `"status": "ready"`.
+Once the model loads, the Ultrasound page activates automatically and
+`GET /api/v1/ultrasound/health/` reports `"status": "ready"`.
 
-Until a checkpoint is present, the feature is fully built but deliberately shows
-a **"model not loaded"** state — it never renders random/fabricated output.
+If the model cannot be loaded (e.g. no network access), the feature deliberately
+shows a **"model not loaded"** state — it never renders random/fabricated output.
 
-## What kind of checkpoint?
+## How organs are located
 
-- You must provide a **full fine-tuned SwinUNETR** segmentation checkpoint
-  (encoder + decoder + output head, trained on labelled kidney/liver ultrasound).
-  Only this produces meaningful masks.
-- An **EchoCare encoder-only** foundation checkpoint is **rejected**: it leaves
-  the decoder randomly initialised, which would yield fabricated blobs. The
-  loader requires a checkpoint to populate at least ~90% of the network before
-  it enables inference; an encoder-only file falls below that and segmentation
-  stays in the "model not loaded" state. Fine-tune it for kidney/liver
-  segmentation first, then drop the resulting full checkpoint here.
+MedSAM is a *promptable* segmenter — it segments whatever structure is inside a
+given bounding box. JUMP has no separate organ detector, so it prompts MedSAM
+with fixed anatomical box priors (standard abdominal ultrasound orientation) for
+**kidney and liver only**. The masks are real segmentations of the image; the
+organ *label* is a position-based heuristic. Output is decision support only, not
+a diagnostic device. Reported confidence is the model's actual predicted IoU for
+each mask — never a synthetic value.
 
 ## Notes
 
-- Checkpoints are git-ignored (`models/*.pt`) — they are large binaries and must
-  not be committed. Upload them directly to the server / Railway volume.
+- Checkpoints are git-ignored (`models/*.pth`) — they are large binaries and must
+  not be committed. Run `download_medsam.py` on the server / Railway volume.
 - Inference runs **on-device**; uploaded images never leave the server.

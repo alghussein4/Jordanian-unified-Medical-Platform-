@@ -17,7 +17,7 @@ from .serializers import UltrasoundUploadSerializer
 
 logger = logging.getLogger(__name__)
 
-MODEL_NAME = "EchoCare (SwinUNETR)"
+MODEL_NAME = "MedSAM (ViT-B)"
 
 
 class IsMohOrHospitalStaff(IsAuthenticated):
