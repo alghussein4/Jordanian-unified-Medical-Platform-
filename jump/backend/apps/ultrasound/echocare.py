@@ -1,10 +1,15 @@
-"""Ultrasound organ-segmentation engine for JUMP — powered by MedSAM.
+"""Ultrasound organ-segmentation engine for JUMP.
 
-Model: MedSAM (Bo Wang lab) — a SAM ViT-B fine-tuned on ~1.5M medical
-image/mask pairs. License: Apache-2.0. Loaded via HuggingFace ``transformers``
-(``SamModel``/``SamProcessor``) from ``wanglab/medsam-vit-base``; the checkpoint
-ships a complete encoder + decoder, so it produces real masks out of the box (no
-fine-tuning required).
+Model: a Segment Anything (SAM) checkpoint loaded via HuggingFace
+``transformers`` (``SamModel``/``SamProcessor``). Defaults to **SlimSAM**
+(``Zigeng/SlimSAM-uniform-77``) — a heavily pruned SAM that segments in ~2s on
+CPU, which is what keeps inference fast here. Set ``RECORDS_ULTRASOUND_MODEL`` to
+``wanglab/medsam-vit-base`` to use MedSAM (a medical-fine-tuned ViT-B) instead:
+it is more accurate on medical images but much slower on CPU (tens of seconds,
+and far worse under concurrent load). License: Apache-2.0 for both.
+
+Either checkpoint ships a complete encoder + decoder, so it produces real masks
+out of the box (no fine-tuning required).
 
 This runs **entirely on-device** — the uploaded ultrasound image never leaves the
 server, which is why this path is safe even though external PHI processing is
@@ -31,7 +36,8 @@ support only, not a diagnostic device.
 Configuration (env)
 -------------------
 * ``RECORDS_ULTRASOUND_MODEL``   — HuggingFace repo id or local model directory
-  (default ``wanglab/medsam-vit-base``).
+  (default ``Zigeng/SlimSAM-uniform-77``; set to ``wanglab/medsam-vit-base`` for
+  the slower, medical-tuned MedSAM).
 * ``RECORDS_ULTRASOUND_WEIGHTS`` — optional path to a locally-saved model dir;
   used in preference to the repo id when it exists.
 
@@ -51,7 +57,14 @@ _OUT_SIZE = 256    # overlay / preview resolution returned to the client
 # Reject decompression-bomb / absurdly large inputs before we decode pixels.
 _MAX_PIXELS = 50_000_000  # 50 MP
 
-_REPO_DEFAULT = "wanglab/medsam-vit-base"
+_REPO_DEFAULT = "Zigeng/SlimSAM-uniform-77"
+
+# Friendly labels for the model ids we ship with, so the API reports honestly
+# which engine actually produced a result.
+_MODEL_LABELS = {
+    "Zigeng/SlimSAM-uniform-77": "SlimSAM (pruned SAM)",
+    "wanglab/medsam-vit-base": "MedSAM (ViT-B)",
+}
 
 # Anatomical bounding-box priors as [x1, y1, x2, y2] fractions of the image, for
 # standard abdominal ultrasound orientation. Kidney + liver only.
@@ -79,6 +92,11 @@ def _model_source() -> str:
     if local and os.path.exists(local):
         return local
     return os.environ.get("RECORDS_ULTRASOUND_MODEL", _REPO_DEFAULT)
+
+
+def model_label() -> str:
+    """Human-readable name of the segmentation engine actually in use."""
+    return _MODEL_LABELS.get(_model_source(), _model_source())
 
 
 def _get_device():
@@ -183,7 +201,7 @@ def run_segmentation(image_bytes: bytes) -> dict:
     ]
 
     inputs = _processor(pil, input_boxes=[boxes], return_tensors="pt").to(_get_device())
-    with torch.no_grad():
+    with torch.inference_mode():
         outputs = model(**inputs, multimask_output=False)
 
     masks = _processor.image_processor.post_process_masks(
@@ -221,6 +239,6 @@ def run_segmentation(image_bytes: bytes) -> dict:
         "original_image": _to_b64_png(orig),
         "segmentation_overlay": _to_b64_png(Image.fromarray(overlay, "RGBA")),
         "organ_stats": stats,
-        "model": "MedSAM (ViT-B)",
+        "model": model_label(),
         "device": device_str(),
     }

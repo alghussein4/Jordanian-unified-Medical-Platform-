@@ -70,9 +70,9 @@ export default function Ultrasound() {
         <span className="mt-0.5 text-primary"><Icon.Info /></span>
         <div>
           <strong className="text-fg">On-device AI segmentation.</strong> The model
-          (EchoCare / SwinUNETR) runs entirely on the server — your image never
-          leaves it. This is decision support only, not a diagnostic device. Always
-          confirm with the treating physician.
+          runs entirely on the server — your image never leaves it. This is decision
+          support only, not a diagnostic device. Always confirm with the treating
+          physician.
         </div>
       </div>
 
@@ -150,10 +150,10 @@ export default function Ultrasound() {
               <div>
                 <p className="font-semibold text-fg">Segmentation model not loaded</p>
                 <p className="text-sm text-muted mt-1">
-                  {result.message || "No trained checkpoint is installed yet."} The
-                  feature is fully wired — drop a trained SwinUNETR checkpoint at the
-                  configured weights path and it activates automatically. No
-                  fabricated output is ever shown.
+                  {result.message || "The segmentation model could not be loaded yet."}{" "}
+                  The feature is fully wired — once the model weights are available on
+                  the server it activates automatically. No fabricated output is ever
+                  shown.
                 </p>
               </div>
             </div>

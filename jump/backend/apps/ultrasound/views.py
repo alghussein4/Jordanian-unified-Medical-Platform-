@@ -10,14 +10,13 @@ from rest_framework.views import APIView
 from .echocare import (
     ModelNotLoaded,
     device_str,
+    model_label,
     run_segmentation,
     weights_available,
 )
 from .serializers import UltrasoundUploadSerializer
 
 logger = logging.getLogger(__name__)
-
-MODEL_NAME = "MedSAM (ViT-B)"
 
 
 class IsMohOrHospitalStaff(IsAuthenticated):
@@ -40,8 +39,8 @@ class IsMohOrHospitalStaff(IsAuthenticated):
 class UltrasoundSegmentView(APIView):
     permission_classes = [IsMohOrHospitalStaff]
     parser_classes = [MultiPartParser, FormParser]
-    # On-device SwinUNETR inference is CPU-heavy; cap it well below the generic
-    # user rate so a single staff account cannot flood the worker.
+    # On-device SAM inference is CPU-heavy; cap it well below the generic user
+    # rate so a single staff account cannot flood the server.
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "ultrasound_segment"
 
@@ -59,7 +58,7 @@ class UltrasoundSegmentView(APIView):
                 {
                     "status": "model_not_loaded",
                     "message": str(e),
-                    "model": MODEL_NAME,
+                    "model": model_label(),
                     "device": device_str(),
                 }
             )
@@ -84,6 +83,6 @@ class UltrasoundHealthView(APIView):
                 "status": "ready" if weights_available() else "model_not_loaded",
                 "weights_present": weights_available(),
                 "device": device_str(),
-                "model": MODEL_NAME,
+                "model": model_label(),
             }
         )
