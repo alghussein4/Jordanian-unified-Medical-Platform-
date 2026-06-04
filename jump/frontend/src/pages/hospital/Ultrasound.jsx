@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { Card, Button, Badge, PageHeader, LoadingBlock } from "../../components/UI";
 import { Icon } from "../../components/Icons";
@@ -9,38 +9,20 @@ const ORGAN_META = {
   liver: { label: "Liver", dot: "#66bb6a" },
 };
 
-const POLL_INTERVAL = 3000; // ms
-const POLL_MAX_MS = 10 * 60 * 1000; // give up after 10 minutes
-
 export default function Ultrasound() {
   const [patientName, setPatientName] = useState("");
   const [organType, setOrganType] = useState("general");
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [showOverlay, setShowOverlay] = useState(true);
   const [health, setHealth] = useState(null);
 
-  const pollTimer = useRef(null);
-  const elapsedTimer = useRef(null);
-  const cancelled = useRef(false);
-
   useEffect(() => {
     api.get("/ultrasound/health/").then((r) => setHealth(r.data)).catch(() => setHealth(null));
-    return () => {
-      cancelled.current = true;
-      clearTimeout(pollTimer.current);
-      clearInterval(elapsedTimer.current);
-    };
   }, []);
-
-  function stopTimers() {
-    clearTimeout(pollTimer.current);
-    clearInterval(elapsedTimer.current);
-  }
 
   function onFile(e) {
     const f = e.target.files?.[0] || null;
@@ -50,54 +32,12 @@ export default function Ultrasound() {
     setPreview(f ? URL.createObjectURL(f) : null);
   }
 
-  function pollResult(taskId) {
-    const startedAt = Date.now();
-    const tick = async () => {
-      if (cancelled.current) return;
-      try {
-        const { data } = await api.get(`/ultrasound/segment/${taskId}/`);
-        if (cancelled.current) return;
-        if (data.status === "processing") {
-          if (Date.now() - startedAt > POLL_MAX_MS) {
-            stopTimers();
-            setError("Segmentation is taking longer than expected. Please try again later.");
-            setBusy(false);
-            return;
-          }
-          pollTimer.current = setTimeout(tick, POLL_INTERVAL);
-          return;
-        }
-        stopTimers();
-        if (data.status === "error") {
-          setError(data.error || "Segmentation failed. Please try again.");
-        } else {
-          setResult(data);
-          setShowOverlay(true);
-        }
-        setBusy(false);
-      } catch (err) {
-        if (cancelled.current) return;
-        stopTimers();
-        setError(err?.response?.data?.error || "Segmentation failed. Please try again.");
-        setBusy(false);
-      }
-    };
-    tick();
-  }
-
   async function analyse(e) {
     e.preventDefault();
     if (!file) return;
-    stopTimers();
     setBusy(true);
     setResult(null);
     setError(null);
-    setElapsed(0);
-    const t0 = Date.now();
-    elapsedTimer.current = setInterval(
-      () => setElapsed(Math.floor((Date.now() - t0) / 1000)),
-      1000,
-    );
     try {
       const fd = new FormData();
       fd.append("image", file);
@@ -106,22 +46,11 @@ export default function Ultrasound() {
       const { data } = await api.post("/ultrasound/segment/", fd, {
         headers: { "Content-Type": "multipart/form-data" },
       });
-      if (data.task_id) {
-        pollResult(data.task_id);
-      } else {
-        // Fallback: synchronous result (e.g. Celery eager mode).
-        stopTimers();
-        if (data.status === "error") {
-          setError(data.error || "Segmentation failed. Please try again.");
-        } else {
-          setResult(data);
-          setShowOverlay(true);
-        }
-        setBusy(false);
-      }
+      setResult(data);
+      setShowOverlay(true);
     } catch (err) {
-      stopTimers();
       setError(err?.response?.data?.error || "Segmentation failed. Please try again.");
+    } finally {
       setBusy(false);
     }
   }
@@ -141,10 +70,9 @@ export default function Ultrasound() {
         <span className="mt-0.5 text-primary"><Icon.Info /></span>
         <div>
           <strong className="text-fg">On-device AI segmentation.</strong> The model
-          (MedSAM, ViT-B) runs entirely on the server — your image never leaves it.
-          Analysis runs in the background and can take a couple of minutes on CPU.
-          This is decision support only, not a diagnostic device. Always confirm
-          with the treating physician.
+          (EchoCare / SwinUNETR) runs entirely on the server — your image never
+          leaves it. This is decision support only, not a diagnostic device. Always
+          confirm with the treating physician.
         </div>
       </div>
 
@@ -214,13 +142,7 @@ export default function Ultrasound() {
             </div>
           )}
 
-          {busy && (
-            <LoadingBlock
-              label={`Running on-device segmentation… ${elapsed}s${
-                elapsed > 20 ? " (CPU inference can take a couple of minutes)" : ""
-              }`}
-            />
-          )}
+          {busy && <LoadingBlock label="Running on-device segmentation…" />}
 
           {notLoaded && (
             <div className="flex flex-col items-center justify-center h-48 text-center gap-3 px-6">
@@ -228,10 +150,10 @@ export default function Ultrasound() {
               <div>
                 <p className="font-semibold text-fg">Segmentation model not loaded</p>
                 <p className="text-sm text-muted mt-1">
-                  {result.message || "The MedSAM model could not be loaded yet."} The
-                  feature is fully wired — once the MedSAM weights are cached on the
-                  server it activates automatically. No fabricated output is ever
-                  shown.
+                  {result.message || "No trained checkpoint is installed yet."} The
+                  feature is fully wired — drop a trained SwinUNETR checkpoint at the
+                  configured weights path and it activates automatically. No
+                  fabricated output is ever shown.
                 </p>
               </div>
             </div>
