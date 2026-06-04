@@ -155,6 +155,21 @@ export default function Intelligence() {
                 <Badge tone={out.data.severity === "high" ? "danger" : out.data.severity === "moderate" ? "warning" : "success"}>{out.data.severity}</Badge>
                 <span className="text-xs text-muted">{t("intel_drug_source")}{out.data.source ? ` · ${out.data.source}` : ""}</span>
               </div>
+              <div className="mb-3 rounded-lg border border-border p-3">
+                <p className="text-xs uppercase tracking-wider text-muted mb-1">Recipient's current medications</p>
+                {(out.data.current_medications || []).length === 0 ? (
+                  <p className="text-sm text-muted">No medications on file for this recipient.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {out.data.current_medications.map((m, i) => {
+                      const flagged = (out.data.flagged_medications || []).includes(m);
+                      return (
+                        <Badge key={i} tone={flagged ? "danger" : "muted"}>{m}</Badge>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
               {out.data.interactions.length === 0 ? (
                 <p className="text-sm text-muted">No interactions reported in openFDA for this drug.</p>
               ) : (

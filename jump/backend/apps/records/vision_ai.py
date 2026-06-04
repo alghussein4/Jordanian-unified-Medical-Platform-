@@ -1,17 +1,26 @@
 """Vision-LLM analysis for uploaded medical imaging.
 
-Uses Anthropic Claude via the configured AI gateway (base URL + API key read
-from environment variables). The model is a *general-purpose* vision LLM, not
-an FDA / CE-marked radiology device — the frontend banner makes that explicit.
+The vision backend is *pluggable*. ``analyse_image`` dispatches to a provider
+selected by the ``RECORDS_VISION_PROVIDER`` env var:
+
+* ``anthropic`` (default) — Anthropic Claude via the configured AI gateway
+  (base URL + API key read from environment variables).
+* ``huggingface`` — a HuggingFace Inference-API model whose id is given by
+  ``RECORDS_VISION_HF_MODEL``. This is the seam for plugging in a dedicated
+  medical-imaging model once one is chosen; until the model id is set it raises
+  VisionUnavailable with guidance rather than returning fabricated findings.
+
+Whatever the provider, the model is a *general-purpose* vision model, not an
+FDA / CE-marked radiology device — the frontend banner makes that explicit.
 
 Flow:
 1. The view passes the raw bytes + mime type of the uploaded image.
-2. We send it to Claude with a strict structured-output prompt.
-3. We parse the JSON response into a list of (title, description, severity,
-   confidence) tuples that the view then writes into ImagingFinding rows.
-4. If anything fails (no env vars, network error, malformed JSON, model
-   refuses), we raise VisionUnavailable and the view falls back to the
-   keyword/scenario picker so the page still renders.
+2. The selected provider analyses the image.
+3. The result is parsed into a list of (title, description, severity,
+   confidence) tuples that the view writes into ImagingFinding rows.
+4. If anything fails (provider disabled, no env vars, network error, malformed
+   output), we raise VisionUnavailable and the caller records no findings —
+   the page still renders and never shows fabricated data.
 """
 
 from __future__ import annotations
@@ -132,23 +141,48 @@ def _extract_json(text: str) -> dict:
             raise VisionUnavailable(f"JSON parse failed: {e}") from e
 
 
-def analyse_image(  # pylint: disable=too-many-branches
+def analyse_image(
+    image_bytes: bytes,
+    content_type: str | None,
+    filename: str,
+    model: str | None = None,
+    max_findings: int = 7,
+) -> Tuple[List[Tuple[str, str, str, float]], dict]:
+    """Run vision analysis on an image using the configured provider.
+
+    Returns (findings, meta) where:
+      findings: list of (title, description, severity, confidence) tuples
+      meta:     {"modality": str, "body_region": str, "model": str}
+
+    The provider is selected by ``RECORDS_VISION_PROVIDER`` (default
+    ``anthropic``). Raises VisionUnavailable on any failure — the caller records
+    no findings rather than fabricating data.
+    """
+    if not image_bytes:
+        raise VisionUnavailable("No image bytes provided")
+    provider = os.environ.get("RECORDS_VISION_PROVIDER", "anthropic").strip().lower()
+    if provider in ("anthropic", "claude", ""):
+        return _analyse_with_anthropic(
+            image_bytes, content_type, filename, model or "claude-sonnet-4-6", max_findings,
+        )
+    if provider in ("huggingface", "hf"):
+        return _analyse_with_huggingface(
+            image_bytes, content_type, filename, model, max_findings,
+        )
+    raise VisionUnavailable(
+        f"Unknown vision provider '{provider}'. Set RECORDS_VISION_PROVIDER to "
+        "'anthropic' or 'huggingface'."
+    )
+
+
+def _analyse_with_anthropic(  # pylint: disable=too-many-branches
     image_bytes: bytes,
     content_type: str | None,
     filename: str,
     model: str = "claude-sonnet-4-6",
     max_findings: int = 7,
 ) -> Tuple[List[Tuple[str, str, str, float]], dict]:
-    """Run vision analysis on an image.
-
-    Returns (findings, meta) where:
-      findings: list of (title, description, severity, confidence) tuples
-      meta:     {"modality": str, "body_region": str, "model": str}
-
-    Raises VisionUnavailable on any failure — caller should fall back.
-    """
-    if not image_bytes:
-        raise VisionUnavailable("No image bytes provided")
+    """Vision analysis via Anthropic Claude. Raises VisionUnavailable on failure."""
     if len(image_bytes) > 8 * 1024 * 1024:  # Claude image limit guard
         raise VisionUnavailable("Image too large (>8MB) for vision analysis")
 
@@ -226,3 +260,94 @@ def analyse_image(  # pylint: disable=too-many-branches
         "model":       model,
     }
     return cleaned, meta
+
+
+def _hf_payload_to_findings(payload, max_findings: int) -> List[Tuple[str, str, str, float]]:
+    """Map common HuggingFace Inference-API output shapes to finding tuples.
+
+    Handles image-classification (``[{label, score}, …]``) and image-to-text /
+    captioning (``[{generated_text}]`` or ``{generated_text}``) responses. Every
+    finding is recorded as ``info`` severity — a general model's label/caption is
+    not a clinical severity assessment.
+    """
+    out: List[Tuple[str, str, str, float]] = []
+    items = payload if isinstance(payload, list) else [payload]
+    for item in items[:max_findings]:
+        if not isinstance(item, dict):
+            continue
+        if "generated_text" in item:
+            text = str(item.get("generated_text") or "").strip()
+            if text:
+                out.append(("Model description", text, "info", 0.6))
+        elif "label" in item:
+            label = str(item.get("label") or "").strip()
+            try:
+                score = float(item.get("score", 0.5))
+            except (TypeError, ValueError):
+                score = 0.5
+            score = max(0.0, min(1.0, score))
+            if label:
+                out.append((label, f"Model-assigned label (score {score:.2f}).", "info", score))
+    return [f for f in out if f[0] and f[1]]
+
+
+def _analyse_with_huggingface(
+    image_bytes: bytes,
+    content_type: str | None,
+    filename: str,  # pylint: disable=unused-argument
+    model: str | None,
+    max_findings: int,
+) -> Tuple[List[Tuple[str, str, str, float]], dict]:
+    """Vision analysis via a configurable HuggingFace Inference-API model.
+
+    This is the pluggable seam for a dedicated medical-imaging model. The model
+    id must be provided (via the ``model`` arg or ``RECORDS_VISION_HF_MODEL``);
+    until then we raise VisionUnavailable rather than guessing.
+    """
+    _require_phi_processing_enabled()
+    model_id = (model or os.environ.get("RECORDS_VISION_HF_MODEL", "")).strip()
+    if not model_id:
+        raise VisionUnavailable(
+            "HuggingFace vision provider selected but RECORDS_VISION_HF_MODEL is "
+            "not set. Set it to your chosen medical-imaging model id."
+        )
+    token = os.environ.get("HF_TOKEN")
+    if not token:
+        raise VisionUnavailable("HF_TOKEN not set for HuggingFace vision provider.")
+    if len(image_bytes) > 8 * 1024 * 1024:
+        raise VisionUnavailable("Image too large (>8MB) for vision analysis")
+
+    try:
+        import requests
+    except ImportError as e:
+        raise VisionUnavailable(f"requests package not installed: {e}") from e
+
+    try:
+        resp = requests.post(
+            f"https://api-inference.huggingface.co/models/{model_id}",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": content_type or "application/octet-stream",
+            },
+            data=image_bytes,
+            timeout=60,
+        )
+    except Exception as e:  # noqa: BLE001 — network errors are expected failures
+        logger.exception("HuggingFace vision call failed")
+        raise VisionUnavailable(f"HuggingFace call failed: {e}") from e
+
+    if resp.status_code != 200:
+        raise VisionUnavailable(
+            f"HuggingFace returned {resp.status_code}: {resp.text[:200]}"
+        )
+    try:
+        payload = resp.json()
+    except ValueError as e:
+        raise VisionUnavailable(f"HuggingFace response was not JSON: {e}") from e
+
+    findings = _hf_payload_to_findings(payload, max_findings)
+    if not findings:
+        raise VisionUnavailable("HuggingFace model returned no usable findings")
+
+    meta = {"modality": "Unknown", "body_region": "Unknown", "model": model_id}
+    return findings, meta

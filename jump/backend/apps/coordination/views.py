@@ -7,6 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.common.audit import record
+from apps.common.models import AuditEntry
 from apps.common.permissions import IsMoh
 from apps.common.scoping import apply_moh_hospital_scope
 from apps.notifications import notify
@@ -129,6 +130,37 @@ class LivingDonorProfileViewSet(viewsets.ModelViewSet):
         with transaction.atomic():
             obj = serializer.save()
             record(self.request, "living_donor_profile.update", "LivingDonorProfile", obj.id)
+
+    @action(detail=True, methods=["get"])
+    def timeline(self, request, pk=None):
+        """Per-living-donor timeline of actions, derived from the audit log.
+
+        ``get_object`` enforces the same hospital scoping as the list view, so
+        a hospital-staff user can only read the timeline of a profile at their
+        own hospital.
+        """
+        obj = self.get_object()
+        entries = AuditEntry.objects.filter(
+            entity_type="LivingDonorProfile", entity_id=str(obj.id),
+        ).select_related("actor_user").order_by("occurred_at")
+        events = [
+            {
+                "id": e.id,
+                "action": e.action,
+                "label": _LIVING_DONOR_TIMELINE_LABELS.get(e.action, e.action),
+                "actor_name": getattr(e.actor_user, "full_name", "") or "System",
+                "occurred_at": e.occurred_at,
+                "after": e.after or {},
+            }
+            for e in entries
+        ]
+        return Response(events)
+
+
+_LIVING_DONOR_TIMELINE_LABELS = {
+    "living_donor_profile.create": "Living-donor profile registered",
+    "living_donor_profile.update": "Profile updated",
+}
 
 
 class IsMohOrHospitalStaff(IsAuthenticated):

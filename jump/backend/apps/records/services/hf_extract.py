@@ -1,25 +1,27 @@
-"""Hugging Face powered document understanding for uploaded PDFs.
+"""Document understanding for uploaded clinical PDFs.
 
-Pipeline (Issue 13):
-  1. Extract text from the PDF with ``pdfplumber``.
-  2. Zero-shot classify the document type with ``facebook/bart-large-mnli``.
-  3. Pull key medical values with extractive QA (``deepset/roberta-base-squad2``).
+Pipeline:
+  1. Extract text from the PDF with ``pdfplumber`` (falls back to on-device
+     Tesseract OCR for scanned / image-only PDFs).
+  2. LOCAL-FIRST extraction: deterministic regex medical extractor in
+     ``local_extract`` runs entirely on-device — no patient data leaves the
+     server. This is always the reliable floor.
+  3. OPTIONAL augmentation: only when ``RECORDS_AI_PHI_PROCESSING_ENABLED=true``
+     AND ``HF_TOKEN`` is set, the Hugging Face Inference API fills any gaps the
+     regex layer missed (zero-shot doc-type + extractive QA). Local results
+     always take precedence.
 
-Patient data only leaves the platform when BOTH explicit opt-ins are present
-(mirrors apps.records.services.rag):
-  * ``RECORDS_AI_PHI_PROCESSING_ENABLED=true`` — operator confirms a
-    data-processing agreement covers the transfer.
-  * ``HF_TOKEN`` — authenticates to Hugging Face.
-
-If either opt-in is missing, the PDF text is empty, or the Inference API is
-unreachable, we fall back to deterministic mock extraction so the upload flow
-never breaks. Every returned field carries the ``source`` it came from
-(``"huggingface"`` or ``"mock"``).
+We never return hardcoded/fabricated values. If the document cannot be read,
+we return an empty field list and the caller surfaces "could not read" rather
+than inventing data.
 """
 
 import io
 import logging
 import os
+import tempfile
+
+from . import local_extract
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +36,8 @@ DOC_TYPE_LABELS = [
 CLASSIFY_MODEL = "facebook/bart-large-mnli"
 QA_MODEL = "deepset/roberta-base-squad2"
 
-# (field_key, question) pairs for extractive QA.
+# (field_key, question) pairs for extractive QA — only used to fill gaps the
+# deterministic local extractor did not already cover.
 QA_FIELDS = [
     ("patient_name", "What is the patient's name?"),
     ("blood_type", "What is the patient's blood type?"),
@@ -42,20 +45,6 @@ QA_FIELDS = [
     ("bilirubin_mg_dl", "What is the bilirubin level?"),
     ("hemoglobin_g_dl", "What is the hemoglobin level?"),
     ("gfr", "What is the GFR?"),
-    ("medications", "What medications is the patient taking?"),
-]
-
-# Deterministic fallback used when HF is disabled / unavailable.
-MOCK_FIELDS = [
-    ("patient_name", "Yousef Al-Khatib", 0.97),
-    ("national_id", "9871234567", 0.99),
-    ("date_of_birth", "1981-03-14", 0.94),
-    ("blood_type", "O+", 0.98),
-    ("primary_diagnosis", "Cerebrovascular accident — brainstem haemorrhage", 0.91),
-    ("hemoglobin_g_dl", "12.4", 0.96),
-    ("creatinine_mg_dl", "0.9", 0.95),
-    ("bilirubin_mg_dl", "0.8", 0.72),
-    ("gfr", "58", 0.68),
 ]
 
 
@@ -79,62 +68,45 @@ def extract_pdf_text(file_bytes):
         return ""
 
 
-def _mock(default_kind):
-    return {"doc_type": default_kind, "fields": list(MOCK_FIELDS), "source": "mock"}
+def _ocr_pdf_bytes(file_bytes):
+    """On-device Tesseract OCR for scanned / image-only PDFs ("" on failure)."""
+    if not file_bytes:
+        return ""
+    try:
+        from .ocr import extract_text
+    except Exception as exc:
+        logger.warning("OCR service unavailable: %s", exc)
+        return ""
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+            tmp.write(file_bytes)
+            tmp_path = tmp.name
+        return (extract_text(tmp_path) or "").strip()
+    except Exception as exc:
+        logger.warning("OCR fallback failed: %s", exc)
+        return ""
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except Exception:
+                pass
 
 
-def analyse_pdf(file_bytes, default_kind="lab_report"):
-    """Extract + classify a PDF.
-
-    Returns ``{"doc_type", "fields": [(key, value, confidence)], "source",
-    "raw_text"}``. Always returns a usable result (falls back to mock).
-    """
-    raw_text = extract_pdf_text(file_bytes)
-
-    phi_enabled = (
-        os.environ.get("RECORDS_AI_PHI_PROCESSING_ENABLED", "").strip().lower() == "true"
-    )
-    hf_token = os.environ.get("HF_TOKEN", "").strip()
-
-    if not raw_text:
-        result = _mock(default_kind)
-        result["raw_text"] = ""
-        return result
-    if not phi_enabled:
-        logger.info(
-            "RECORDS_AI_PHI_PROCESSING_ENABLED not set — using mock extraction "
-            "instead of sending document text to Hugging Face."
-        )
-        result = _mock(default_kind)
-        result["raw_text"] = raw_text
-        return result
-    if not hf_token:
-        logger.warning("HF_TOKEN not configured — using mock extraction.")
-        result = _mock(default_kind)
-        result["raw_text"] = raw_text
-        return result
-
+def _hf_augment(raw_text, existing_keys):
+    """Best-effort gap-fill via the HF Inference API. Returns list of
+    (key, value, confidence). Only called when PHI processing is enabled."""
+    out = []
     try:
         from huggingface_hub import InferenceClient
 
+        hf_token = os.environ.get("HF_TOKEN", "").strip()
         client = InferenceClient(token=hf_token)
         context = raw_text[:4000]
-
-        # 1. Document-type classification.
-        doc_type = default_kind
-        try:
-            cls = client.zero_shot_classification(
-                context, DOC_TYPE_LABELS, model=CLASSIFY_MODEL
-            )
-            if cls:
-                top = cls[0]
-                doc_type = getattr(top, "label", None) or top["label"]
-        except Exception as exc:
-            logger.warning("HF zero-shot classification failed: %s", exc)
-
-        # 2. Extractive QA for key values.
-        fields = []
         for key, question in QA_FIELDS:
+            if key in existing_keys:
+                continue
             try:
                 ans = client.question_answering(
                     question=question, context=context, model=QA_MODEL
@@ -144,24 +116,53 @@ def analyse_pdf(file_bytes, default_kind="lab_report"):
                 if score is None:
                     score = ans.get("score", 0.0)
                 value = (value or "").strip()
-                if value:
-                    fields.append((key, value[:512], round(float(score), 2)))
+                if value and float(score) >= 0.2:
+                    out.append((key, value[:512], round(float(score), 2)))
             except Exception as exc:
                 logger.warning("HF QA failed for %s: %s", key, exc)
-
-        if not fields:
-            result = _mock(default_kind)
-            result["raw_text"] = raw_text
-            return result
-
-        return {
-            "doc_type": doc_type,
-            "fields": fields,
-            "source": "huggingface",
-            "raw_text": raw_text,
-        }
     except Exception as exc:
-        logger.warning("Hugging Face inference unavailable: %s — using mock.", exc)
-        result = _mock(default_kind)
-        result["raw_text"] = raw_text
-        return result
+        logger.warning("Hugging Face augmentation unavailable: %s", exc)
+    return out
+
+
+def analyse_pdf(file_bytes, default_kind="lab_report"):
+    """Extract fields from a clinical PDF, local-first.
+
+    Returns ``{"doc_type", "fields": [(key, value, confidence)], "source",
+    "raw_text"}``. ``source`` is "local", "local+huggingface", or "none".
+    Never fabricates data.
+    """
+    raw_text = extract_pdf_text(file_bytes)
+    if not raw_text:
+        raw_text = _ocr_pdf_bytes(file_bytes)
+
+    if not raw_text:
+        return {"doc_type": default_kind, "fields": [], "source": "none", "raw_text": ""}
+
+    # 1. Local deterministic extraction (always, on-device).
+    fields = local_extract.extract_fields(raw_text)
+    source = "local"
+    existing = {k for k, _v, _c in fields}
+
+    # 2. Optional HF augmentation (external) — only when explicitly enabled.
+    phi_enabled = (
+        os.environ.get("RECORDS_AI_PHI_PROCESSING_ENABLED", "").strip().lower() == "true"
+    )
+    hf_token = os.environ.get("HF_TOKEN", "").strip()
+    if phi_enabled and hf_token:
+        augmented = _hf_augment(raw_text, existing)
+        if augmented:
+            fields = fields + augmented
+            source = "local+huggingface"
+    elif not phi_enabled:
+        logger.info(
+            "RECORDS_AI_PHI_PROCESSING_ENABLED not set — using on-device "
+            "extraction only (no external augmentation)."
+        )
+
+    return {
+        "doc_type": default_kind,
+        "fields": fields,
+        "source": source,
+        "raw_text": raw_text,
+    }

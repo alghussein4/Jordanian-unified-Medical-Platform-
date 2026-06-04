@@ -38,6 +38,7 @@ EVENT_SUBJECTS = {
     "living_donor_moh_rejected":   "JUMP — Living donor application rejected",
     "new_donor_registered_portal": "JUMP — New donor registered via portal",
     "patient_file_generated":      "JUMP — Patient file generated",
+    "blood_supply_request_to_moh": "JUMP — Blood supply request from hospital",
 }
 
 

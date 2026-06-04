@@ -3,7 +3,7 @@ import { api } from "../../lib/api";
 import { Card, Button, Badge, PageHeader, LoadingBlock } from "../../components/UI";
 import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
-import { fmtPct } from "../../lib/format";
+import { fmtPct, redactNationalId } from "../../lib/format";
 
 const SEVERITY_TONE = { info: "info", warning: "warning", critical: "critical" };
 
@@ -42,6 +42,8 @@ export default function OcrImaging() {
   const { t: _t } = useT();
   const [patients, setPatients] = useState([]);
   const [patientId, setPatientId] = useState("");
+  const [query, setQuery] = useState("");
+  const [focused, setFocused] = useState(false);
   const [file, setFile] = useState(null);
   const [doc, setDoc] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -50,23 +52,54 @@ export default function OcrImaging() {
   const [answer, setAnswer] = useState(null);
   const [asking, setAsking] = useState(false);
   const bottomRef = useRef(null);
+  const boxRef = useRef(null);
 
   useEffect(() => {
-    api.get("/patients/").then((r) => {
-      setPatients(r.data);
-      if (r.data[0]) setPatientId(r.data[0].id);
-    });
+    api.get("/patients/").then((r) => setPatients(r.data));
   }, []);
+
+  useEffect(() => {
+    function onDocClick(e) {
+      if (boxRef.current && !boxRef.current.contains(e.target)) setFocused(false);
+    }
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, []);
+
+  const q = query.trim().toLowerCase();
+  const matches = q
+    ? patients.filter(
+        (p) =>
+          (p.full_name_en || "").toLowerCase().includes(q) ||
+          (p.national_id || "").includes(query.trim()),
+      )
+    : patients;
+
+  function selectPatient(p) {
+    setPatientId(p.id);
+    setQuery(p.full_name_en);
+    setFocused(false);
+  }
+
+  function onQueryChange(e) {
+    setQuery(e.target.value);
+    setPatientId("");
+    setFocused(true);
+  }
 
   async function upload(e) {
     e.preventDefault();
+    if (!patientId) return;
     setBusy(true);
     setDoc(null);
     setAnswer(null);
     try {
+      // Images (ultrasound/CT/MRI/X-ray captures) get real AI vision analysis;
+      // PDF reports go through on-device OCR + structured field extraction.
+      const isImage = !!file && /^image\//.test(file.type || "");
       const fd = new FormData();
       fd.append("patient", patientId);
-      fd.append("kind", "radiology_report");
+      fd.append("kind", isImage ? "imaging" : "radiology_report");
       if (file) fd.append("file", file);
       const { data } = await api.post("/records/documents/", fd, {
         headers: { "Content-Type": "multipart/form-data" },
@@ -111,7 +144,7 @@ export default function OcrImaging() {
       <div className="rounded-xl border border-border bg-surface-2/40 px-4 py-3 mb-4 text-xs text-muted flex items-start gap-3">
         <span className="mt-0.5 text-primary"><Icon.Info /></span>
         <div>
-          <strong className="text-fg">AI-assisted extraction.</strong> Text is extracted via OCR. Fields are parsed by regex. Questions are answered by a medical-specialised open-source LLM. This is decision support only — not a diagnostic device. Always confirm with the treating physician.
+          <strong className="text-fg">AI-assisted analysis.</strong> Image uploads are read by a vision model; PDF reports are extracted via on-device OCR and regex. Questions are answered by a medical-specialised LLM. This is decision support only — not a diagnostic device. Always confirm with the treating physician.
         </div>
       </div>
 
@@ -120,19 +153,46 @@ export default function OcrImaging() {
         <Card>
           <h2 className="display text-lg font-semibold mb-4">Upload report</h2>
           <form onSubmit={upload} className="space-y-3">
-            <div>
-              <label>Patient</label>
-              <select value={patientId} onChange={(e) => setPatientId(e.target.value)}>
-                {patients.map((p) => (
-                  <option key={p.id} value={p.id}>{p.full_name_en}</option>
-                ))}
-              </select>
+            <div ref={boxRef} className="relative">
+              <label>Patient name</label>
+              <input
+                type="text"
+                value={query}
+                placeholder="Start typing a patient's name…"
+                autoComplete="off"
+                onChange={onQueryChange}
+                onFocus={() => setFocused(true)}
+              />
+              {patientId && (
+                <p className="text-xs mt-1 text-[var(--color-success)] flex items-center gap-1">
+                  <Icon.Check /> Selected patient
+                </p>
+              )}
+              {focused && matches.length > 0 && !patientId && (
+                <ul className="absolute z-20 mt-1 w-full max-h-56 overflow-auto rounded-xl border border-border bg-[var(--color-surface)] shadow-lg">
+                  {matches.slice(0, 8).map((p) => (
+                    <li key={p.id}>
+                      <button
+                        type="button"
+                        onClick={() => selectPatient(p)}
+                        className="w-full text-left px-3 py-2 hover:bg-[color-mix(in_oklch,var(--color-accent)_12%,transparent)]"
+                      >
+                        <span className="font-medium">{p.full_name_en}</span>
+                        <span className="text-xs text-muted"> · {redactNationalId(p.national_id)}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {focused && q.length > 0 && matches.length === 0 && !patientId && (
+                <p className="text-xs text-muted mt-1">No patient matches “{query.trim()}”.</p>
+              )}
             </div>
             <div>
               <label>Report file</label>
               <input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => setFile(e.target.files?.[0] || null)} />
               <p className="text-xs text-muted mt-1">
-                Include &quot;kidney&quot; or &quot;liver&quot; in the filename for best field extraction. Supports PDF, JPG, PNG.
+                Upload an image (ultrasound/CT/MRI/X-ray capture) for AI vision analysis, or a PDF report for on-device OCR field extraction. For PDF reports, include &quot;kidney&quot; or &quot;liver&quot; in the filename for best results.
               </p>
             </div>
             <Button type="submit" disabled={busy || !patientId || !file}>

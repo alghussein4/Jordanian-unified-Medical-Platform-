@@ -4,6 +4,7 @@ Creates demo hospitals, doctors, lab techs, and 10 patients with full data.
 Safe to re-run — uses get_or_create throughout.
 """
 
+import random
 from datetime import date, timedelta
 
 from django.core.management.base import BaseCommand
@@ -11,8 +12,11 @@ from django.utils import timezone
 
 from apps.accounts.models import Hospital, User
 from apps.patients.models import Patient, MedicalHistoryEntry, Relative
+from apps.surveillance.models import HospitalReadinessSnapshot
 
 DEMO_PASSWORD = "JumpDemo!2026"
+
+BLOOD_TYPES = ["O+", "O-", "A+", "A-", "B+", "B-", "AB+", "AB-"]
 
 
 HOSPITALS = [
@@ -334,6 +338,21 @@ class Command(BaseCommand):
                 user.save()
             status = "created" if created else "exists"
             self.stdout.write(f"  [{status}] {user.full_name} @ {hospital.name_en}")
+
+        # ── Hospital readiness + blood supply snapshots ───────────────────────
+        self.stdout.write("\nCreating hospital readiness / blood-supply snapshots…")
+        for hospital in hospitals:
+            if HospitalReadinessSnapshot.objects.filter(hospital=hospital).exists():
+                self.stdout.write(f"  [exists] {hospital.name_en}")
+                continue
+            blood_supply = {bt: random.randint(2, 28) for bt in BLOOD_TYPES}
+            HospitalReadinessSnapshot.objects.create(
+                hospital=hospital,
+                icu_beds_available=random.randint(0, 12),
+                surgical_team_available=random.choice([True, True, False]),
+                blood_supply=blood_supply,
+            )
+            self.stdout.write(f"  [created] {hospital.name_en}")
 
         # ── Demo patient accounts (3 accounts across different hospitals) ───
         self.stdout.write("\nCreating patient accounts…")

@@ -7,6 +7,8 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from apps.patients.models import Patient
+
 from .models import SuitabilityAssessment, RecipientRiskAssessment, DrugInteractionCheck
 
 
@@ -166,8 +168,24 @@ def _recognize_drug(name):
     return None
 
 
-def _openfda_query(drug):
+def _med_base_name(med):
+    """Pull the drug name out of a free-text medication string.
+
+    ``current_medications`` entries look like ``"Tacrolimus 2mg BID"``; we only
+    want the leading drug token (``"tacrolimus"``) for interaction matching.
+    """
+    if not med:
+        return ""
+    token = str(med).strip().split()
+    return token[0].lower() if token else ""
+
+
+def _openfda_query(drug, check_against):
     """Hit the public openFDA drug-label endpoint and pull interaction text.
+
+    ``check_against`` is the list of lower-cased drug names to scan the label's
+    interaction section for (the recipient's current medications plus the common
+    transplant immunosuppressants).
 
     Returns ``(interactions, source, error)`` where ``interactions`` is a
     list of ``{drug, interaction}`` dicts. Falls back to an empty list if
@@ -194,8 +212,12 @@ def _openfda_query(drug):
         return [], "openFDA", None
 
     out = []
-    for tx in TRANSPLANT_DRUGS:
+    seen = set()
+    for tx in check_against:
+        if not tx or tx in seen:
+            continue
         if tx in interaction_text:
+            seen.add(tx)
             # extract a short surrounding sentence so the UI shows context
             idx = interaction_text.find(tx)
             start = max(0, idx - 120)
@@ -206,6 +228,22 @@ def _openfda_query(drug):
                 "interaction": snippet[:280] + ("…" if len(snippet) > 280 else ""),
             })
     return out, "openFDA", None
+
+
+def _scoped_patient(user, rid):
+    """Return the patient ``rid`` only if ``user`` is allowed to see it.
+
+    Mirrors ``PatientViewSet`` scoping: MOH sees all, hospital staff see only
+    their own hospital's patients. Returns None when out of scope or missing.
+    """
+    if not rid:
+        return None
+    qs = Patient.objects.all()
+    if getattr(user, "role", None) != "MOH":
+        if not getattr(user, "hospital_id", None):
+            return None
+        qs = qs.filter(hospital_id=user.hospital_id)
+    return qs.filter(id=rid).first()
 
 
 @api_view(["POST"])
@@ -221,32 +259,63 @@ def drug_interaction(request):
             status=400,
         )
 
-    interactions, source, err = _openfda_query(canonical)
-    if interactions:
-        # If openFDA flagged any interaction with a transplant immunosuppressant,
-        # treat the worst as 'high' until a finer severity model is in place.
-        severity = "high"
-        alternative = (
-            "Consult the recipient's transplant pharmacist. openFDA flagged a "
-            "possible interaction with one or more immunosuppressants; consider "
-            "an alternative agent if clinically equivalent."
+    # Pull the recipient's current medications (hospital-scoped) so we can check
+    # the candidate drug against what the patient is actually taking, not just
+    # the generic transplant immunosuppressant list. A supplied recipient id is
+    # never trusted: if it does not resolve within the caller's scope we reject
+    # the request rather than processing or persisting against it.
+    patient = _scoped_patient(request.user, rid)
+    if rid and patient is None:
+        return Response(
+            {"error": "Recipient patient not found or not in your scope."},
+            status=404,
         )
+    current_medications = list(patient.current_medications or []) if patient else []
+    med_base_names = [_med_base_name(m) for m in current_medications]
+    check_against = list(dict.fromkeys([n for n in med_base_names if n] + TRANSPLANT_DRUGS))
+
+    interactions, source, err = _openfda_query(canonical, check_against)
+    # Which of the recipient's own medications were flagged.
+    flagged_meds = [
+        med for med, base in zip(current_medications, med_base_names)
+        if base and any(base == it["drug"].lower() for it in interactions)
+    ]
+    if interactions:
+        # If openFDA flagged any interaction with the recipient's medications or
+        # a transplant immunosuppressant, treat as 'high' until a finer severity
+        # model is in place.
+        severity = "high"
+        if flagged_meds:
+            alternative = (
+                "Consult the recipient's transplant pharmacist. openFDA flagged a "
+                "possible interaction with the recipient's current medication(s): "
+                + ", ".join(flagged_meds)
+                + ". Consider an alternative agent if clinically equivalent."
+            )
+        else:
+            alternative = (
+                "Consult the recipient's transplant pharmacist. openFDA flagged a "
+                "possible interaction with one or more immunosuppressants; consider "
+                "an alternative agent if clinically equivalent."
+            )
     else:
         severity = "low"
-        alternative = err or "No interactions reported in openFDA against common immunosuppressants."
+        alternative = err or "No interactions reported in openFDA against the recipient's current medications or common immunosuppressants."
 
     payload = {
         "recipient_patient_id": rid,
         "candidate_drug": drug,
+        "current_medications": current_medications,
+        "flagged_medications": flagged_meds,
         "interactions": interactions,
         "severity": severity,
         "source": source,
         "alternative_suggestion": alternative,
     }
-    if rid:
+    if patient is not None:
         try:
             DrugInteractionCheck.objects.create(
-                recipient_patient_id=rid,
+                recipient_patient_id=patient.id,
                 candidate_drug=drug,
                 interactions=interactions,
                 severity=severity,

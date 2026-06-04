@@ -1,4 +1,3 @@
-import hashlib
 import logging
 import time
 from django.utils import timezone
@@ -18,94 +17,6 @@ from .vision_ai import analyse_image, VisionUnavailable
 
 logger = logging.getLogger(__name__)
 
-
-# Canned text-extraction output used for lab reports / prescriptions / radiology
-# narratives — i.e. document kinds whose source is *text*. The imaging path no
-# longer emits these, because OCR-style fields make no sense on a CT slice.
-MOCK_FIELDS = [
-    ("patient_name", "Yousef Al-Khatib", 0.97),
-    ("national_id", "9871234567", 0.99),
-    ("date_of_birth", "1981-03-14", 0.94),
-    ("blood_type", "O+", 0.98),
-    ("primary_diagnosis", "Cerebrovascular accident — brainstem haemorrhage", 0.91),
-    ("admission_date", "2026-04-22", 0.93),
-    ("hemoglobin_g_dl", "12.4", 0.96),
-    ("creatinine_mg_dl", "0.9", 0.95),
-    ("alt_iu_l", "28", 0.92),
-    ("bilirubin_mg_dl", "0.8", 0.92),
-    ("ejection_fraction_pct", "58", 0.90),
-    ("sodium_meq_l", "138", 0.94),
-]
-
-
-# A small library of plausible CT/MRI/US scenarios. The endpoint picks one by:
-#   1. Looking at the uploaded filename for body-part / pathology keywords.
-#   2. Falling back to a deterministic pick based on the file content hash so
-#      the same image always returns the same scenario (no flicker on re-upload).
-#
-# Each entry: (scenario_id, keyword_list, [(title, description, severity, confidence), ...])
-IMAGING_SCENARIOS = [
-    (
-        "abdomen_kidney_stone",
-        ["kidney", "renal", "stone", "urolith", "calcul", "ureter", "nephro"],
-        [
-            ("Right renal calculus", "8 mm hyperdense focus in the right renal pelvis, Hounsfield ~950, consistent with a non-obstructing calculus.", "warning", 0.94),
-            ("Mild right hydronephrosis", "Grade I dilation of the right collecting system, no perinephric stranding.", "warning", 0.88),
-            ("Left kidney unremarkable", "Normal cortical thickness, no calculi, no masses, symmetric enhancement.", "info", 0.95),
-            ("No free intra-abdominal fluid", "Peritoneal cavity clear; no signs of rupture or active bleeding.", "info", 0.93),
-            ("Liver and spleen normal", "Homogeneous parenchyma, no focal lesions; vascular structures patent.", "info", 0.92),
-        ],
-    ),
-    (
-        "brain_haemorrhage",
-        ["brain", "head", "skull", "ich", "cva", "stroke", "cerebral", "intracranial", "subdural", "epidural"],
-        [
-            ("Brainstem haemorrhage", "Acute haemorrhage at the pontine level, consistent with brain death criteria.", "critical", 0.93),
-            ("Effaced basal cisterns", "Diffuse cerebral oedema; loss of grey-white differentiation.", "critical", 0.90),
-            ("No midline shift", "Symmetric ventricular system; no acute herniation.", "info", 0.91),
-            ("Skull and scalp intact", "No fractures or extracranial haematoma.", "info", 0.95),
-        ],
-    ),
-    (
-        "abdomen_trauma",
-        ["trauma", "rta", "blunt", "laceration", "rupture", "haemoperitoneum", "spleen"],
-        [
-            ("Splenic laceration grade III", "Linear hypodensity through the splenic parenchyma, ~3 cm depth.", "critical", 0.91),
-            ("Peri-splenic haematoma", "Crescentic fluid collection adjacent to the spleen, ~120 mL.", "critical", 0.88),
-            ("Free fluid in pelvis", "Moderate volume of high-density fluid in the cul-de-sac, suspicious for haemoperitoneum.", "warning", 0.85),
-            ("Solid organs otherwise intact", "Liver, kidneys and pancreas without focal injury.", "info", 0.90),
-        ],
-    ),
-    (
-        "abdomen_normal",
-        ["abdomen", "abd", "normal", "screening", "follow"],
-        [
-            ("No acute intra-abdominal pathology", "Bowel loops normal calibre, no obstruction or pneumoperitoneum.", "info", 0.94),
-            ("Liver and spleen unremarkable", "Normal size, homogeneous parenchyma, no focal lesions.", "info", 0.95),
-            ("Both kidneys symmetric", "Normal cortex, no hydronephrosis or calculi.", "info", 0.94),
-            ("Vascular structures patent", "Aorta and IVC normal calibre, no aneurysm or thrombus.", "info", 0.93),
-        ],
-    ),
-]
-
-
-def _pick_imaging_scenario(filename: str, file_bytes: bytes):
-    """Choose an imaging scenario from the filename, falling back to a hash-based pick."""
-    name = (filename or "").lower()
-    for scenario_id, keywords, findings in IMAGING_SCENARIOS:
-        if any(kw in name for kw in keywords):
-            return scenario_id, findings
-
-    # Deterministic fallback: hash the bytes so the same image always picks the
-    # same scenario across re-uploads. Excludes the brain-haemorrhage scenario
-    # from random picks because it is the donor-prep flow and only fits when
-    # explicitly indicated by the filename.
-    pickable = [s for s in IMAGING_SCENARIOS if s[0] != "brain_haemorrhage"]
-    if not file_bytes:
-        return pickable[0][0], pickable[0][2]
-    digest = hashlib.sha1(file_bytes).digest()
-    idx = digest[0] % len(pickable)
-    return pickable[idx][0], pickable[idx][2]
 
 MOCK_VIABILITY = [
     ("kidney", "suitable", "eGFR 45 mL/min/1.73m², creatinine 1.4 mg/dL, no acute injury.", 0.88),
@@ -568,25 +479,75 @@ def import_patient_file_view(request):
     if not ctype and not name.endswith(ALLOWED_IMPORT_EXT):
         return Response({"detail": "Only PDF, JPG and PNG files are accepted."}, status=415)
 
-    # Build mock extracted demographics from the canned MOCK_FIELDS.
-    extracted = {k: v for k, v, _ in MOCK_FIELDS}
+    # Real on-device extraction (no fabricated data ever).
+    file_bytes = b""
+    try:
+        file_bytes = f.read()
+    finally:
+        try:
+            f.seek(0)
+        except Exception:
+            pass
+
+    from apps.records.services import local_extract
+    from apps.records.services.hf_extract import extract_pdf_text, _ocr_pdf_bytes
+
+    raw_text = ""
+    if name.endswith(".pdf") or ctype == "application/pdf":
+        raw_text = extract_pdf_text(file_bytes) or _ocr_pdf_bytes(file_bytes)
+    else:
+        import tempfile as _tf
+        import os as _os
+        from apps.records.services.ocr import extract_text as _ocr_image
+        suffix = _os.path.splitext(name)[1] or ".png"
+        tmp_path = None
+        try:
+            with _tf.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                tmp.write(file_bytes)
+                tmp_path = tmp.name
+            raw_text = (_ocr_image(tmp_path) or "").strip()
+        except Exception:
+            raw_text = ""
+        finally:
+            if tmp_path:
+                try:
+                    _os.unlink(tmp_path)
+                except Exception:
+                    pass
+
+    fields = {k: v for k, v, _c in local_extract.extract_fields(raw_text)}
     demographics = {
-        "national_id": extracted.get("national_id", ""),
-        "full_name_en": extracted.get("patient_name", ""),
-        "dob": extracted.get("date_of_birth", ""),
-        "blood_type": extracted.get("blood_type", "O+"),
-        "primary_diagnosis": extracted.get("primary_diagnosis", ""),
+        "national_id": fields.get("national_id", ""),
+        "full_name_en": fields.get("patient_name", ""),
+        "dob": fields.get("date_of_birth", ""),
+        "blood_type": fields.get("blood_type", ""),
+        "primary_diagnosis": "",
     }
-    labs = [
-        {"key": k, "value": v}
-        for k, v in extracted.items()
-        if k not in ("patient_name", "national_id", "date_of_birth",
-                     "blood_type", "primary_diagnosis", "admission_date")
-    ]
-    medical_alerts = [
-        {"severity": "high", "message": "Brainstem haemorrhage on admission imaging — donor candidate."},
-        {"severity": "medium", "message": "Hemoglobin 12.4 g/dL within range; recheck in 24h."},
-    ]
+    _demo_keys = {"patient_name", "national_id", "date_of_birth", "blood_type", "sex"}
+    labs = [{"key": k, "value": v} for k, v in fields.items() if k not in _demo_keys]
+
+    # Derive alerts from the actual extracted values (never canned text).
+    medical_alerts = []
+    if not raw_text.strip():
+        medical_alerts.append({
+            "severity": "high",
+            "message": "Could not read this document. Please upload a clearer PDF or image.",
+        })
+    else:
+        def _num(key):
+            try:
+                return float(fields.get(key, "") or 0)
+            except (TypeError, ValueError):
+                return 0.0
+        cr = _num("creatinine_mg_dl")
+        if cr > 1.3:
+            medical_alerts.append({"severity": "high", "message": f"Elevated creatinine {cr} mg/dL — assess renal function."})
+        bil = _num("bilirubin_mg_dl")
+        if bil > 1.2:
+            medical_alerts.append({"severity": "medium", "message": f"Elevated bilirubin {bil} mg/dL — assess hepatic function."})
+        hb = _num("hemoglobin_g_dl")
+        if 0 < hb < 10:
+            medical_alerts.append({"severity": "medium", "message": f"Low hemoglobin {hb} g/dL — anaemia."})
 
     # Cross-reference national_id with existing patients (scoped) and donor portal.
     existing_patient_id = None

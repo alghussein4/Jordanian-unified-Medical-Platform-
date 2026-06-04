@@ -22,7 +22,6 @@ import Intelligence from "./pages/hospital/Intelligence.jsx";
 import Donors from "./pages/hospital/Donors.jsx";
 import NewDonor from "./pages/hospital/NewDonor.jsx";
 import Labs from "./pages/hospital/Labs.jsx";
-import LivingDonors from "./pages/hospital/LivingDonors.jsx";
 import BrainDeath from "./pages/hospital/BrainDeath.jsx";
 import ActivityLog from "./pages/hospital/ActivityLog.jsx";
 
@@ -72,7 +71,7 @@ export default function App() {
         <Route path="intelligence" element={<Intelligence />} />
         <Route path="donors" element={<Donors />} />
         <Route path="donors/new" element={<NewDonor />} />
-        <Route path="living-donors" element={<LivingDonors />} />
+        <Route path="living-donors" element={<Navigate to="/app/donors" replace />} />
         <Route path="brain-death/:patientId" element={<BrainDeath />} />
         <Route path="labs" element={<Labs />} />
         <Route path="coordination" element={<Coordination />} />

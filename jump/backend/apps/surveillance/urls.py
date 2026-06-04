@@ -6,6 +6,8 @@ from .views import (
     OutbreakListView,
     GovernorateListView,
     insights,
+    blood_supply_summary,
+    request_blood_supply,
 )
 
 urlpatterns = [
@@ -15,4 +17,6 @@ urlpatterns = [
     path("outbreaks", OutbreakListView.as_view()),
     path("governorates", GovernorateListView.as_view()),
     path("insights", insights),
+    path("blood-summary", blood_supply_summary),
+    path("request-blood", request_blood_supply),
 ]
