@@ -90,6 +90,7 @@ export const en = {
   nav_patients: "Patients",
   nav_records: "Records",
   nav_imaging: "Imaging",
+  nav_ultrasound: "Ultrasound AI",
   nav_intelligence: "Intelligence",
   nav_donors: "Donors",
   nav_labs: "Hospital Capacity",

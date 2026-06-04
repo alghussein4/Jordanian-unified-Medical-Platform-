@@ -18,6 +18,7 @@ import PatientDetail from "./pages/hospital/PatientDetail.jsx";
 import NewPatient from "./pages/hospital/NewPatient.jsx";
 import Records from "./pages/hospital/Records.jsx";
 import OcrImaging from "./pages/hospital/OcrImaging.jsx";
+import Ultrasound from "./pages/hospital/Ultrasound.jsx";
 import Intelligence from "./pages/hospital/Intelligence.jsx";
 import Donors from "./pages/hospital/Donors.jsx";
 import NewDonor from "./pages/hospital/NewDonor.jsx";
@@ -68,6 +69,7 @@ export default function App() {
         <Route path="patients/:id" element={<PatientDetail />} />
         <Route path="records" element={<Records />} />
         <Route path="imaging" element={<OcrImaging />} />
+        <Route path="ultrasound" element={<Ultrasound />} />
         <Route path="intelligence" element={<Intelligence />} />
         <Route path="donors" element={<Donors />} />
         <Route path="donors/new" element={<NewDonor />} />

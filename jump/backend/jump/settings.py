@@ -117,6 +117,7 @@ INSTALLED_APPS = [
     "apps.intelligence",
     "apps.portal",
     "apps.notifications",
+    "apps.ultrasound",
 ]
 
 MIDDLEWARE = [
@@ -264,6 +265,7 @@ REST_FRAMEWORK = {
         "signup": "10/hour",
         "document_upload": "10/minute",
         "patient_file_generate": "5/minute",
+        "ultrasound_segment": "6/minute",
     },
 }
 

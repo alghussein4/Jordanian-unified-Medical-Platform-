@@ -1,1 +1,6 @@
 celerybeat-schedule
+
+# Ultrasound model checkpoints (large binaries — never commit)
+models/*.pt
+models/*.pth
+models/*.ckpt

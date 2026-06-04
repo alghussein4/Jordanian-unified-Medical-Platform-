@@ -8,6 +8,7 @@ const HOSPITAL_ITEMS = [
   { to: "/app/patients",      icon: Icon.Users,        tkey: "nav_patients" },
   { to: "/app/records",       icon: Icon.Doc,          tkey: "nav_records" },
   { to: "/app/imaging",       icon: Icon.Image,        tkey: "nav_imaging" },
+  { to: "/app/ultrasound",    icon: Icon.Image,        tkey: "nav_ultrasound" },
   { to: "/app/intelligence",  icon: Icon.Brain,        tkey: "nav_intelligence" },
   { to: "/app/donors",        icon: Icon.Donor,        tkey: "nav_donors" },
   { to: "/app/labs",          icon: Icon.Beaker,       tkey: "nav_capacity" },
