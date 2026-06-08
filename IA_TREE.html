@@ -1,0 +1,1062 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>JUMP — Navigation Tree</title>
+<style>
+:root {
+  --bg: #080f1a;
+  --card: #0f1c2e;
+  --border: #1e3a5f;
+  --text: #e2e8f0;
+  --muted: #64748b;
+  --public:   #38bdf8;
+  --hospital: #34d399;
+  --moh:      #a78bfa;
+  --patient:  #fbbf24;
+  --action:   #f97316;
+  --api:      #94a3b8;
+  --line:     #1e3a5f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--bg); color: var(--text); font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px; padding: 0; min-height: 100vh; }
+
+/* ── TOP BAR ── */
+.topbar { position: sticky; top: 0; z-index: 200; background: rgba(8,15,26,.97); border-bottom: 1px solid var(--border); padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.topbar h1 { font-size: 16px; font-weight: 700; color: #fff; }
+.topbar h1 span { color: var(--public); }
+.controls { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn { border: 1px solid var(--border); background: var(--card); color: var(--text); padding: 5px 12px; border-radius: 6px; cursor: pointer; font-size: 11px; font-weight: 600; transition: background .15s; }
+.btn:hover { background: #1e3a5f; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; }
+.leg { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
+.leg-dot { width: 9px; height: 9px; border-radius: 50%; }
+
+/* ── TREE WRAPPER ── */
+.tree-root { padding: 32px 24px 80px; }
+
+/* ── NODE ── */
+.node { position: relative; margin-left: 0; }
+.node > .children { margin-left: 28px; border-left: 1px dashed var(--line); padding-left: 0; }
+
+/* connector lines */
+.node > .children > .node { position: relative; padding-left: 20px; }
+.node > .children > .node::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 18px;
+  width: 20px; height: 1px;
+  background: var(--line);
+}
+
+/* ── NODE HEADER ── */
+.node-head {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--card); cursor: pointer; margin: 4px 0;
+  transition: border-color .15s, background .15s;
+  max-width: 640px; width: auto;
+}
+.node-head:hover { border-color: #3b6ea5; background: #122033; }
+.node-head.open { border-color: #2563eb44; }
+
+.toggle { width: 16px; height: 16px; border-radius: 4px; background: #1e3a5f; border: 1px solid #2d5a8e; display: flex; align-items: center; justify-content: center; font-size: 10px; flex-shrink: 0; transition: transform .2s; color: var(--muted); }
+.toggle.open { transform: rotate(90deg); color: #fff; }
+.toggle.leaf { background: transparent; border-color: transparent; }
+
+.node-icon { font-size: 14px; flex-shrink: 0; }
+.node-label { font-weight: 700; color: #fff; font-size: 12px; }
+.node-path { font-family: monospace; font-size: 10px; color: var(--public); background: #0a1a2e; padding: 1px 6px; border-radius: 4px; }
+.node-desc { font-size: 10px; color: var(--muted); font-weight: 400; }
+
+/* role colors for node border-left accent */
+.role-public   .node-head { border-left: 3px solid var(--public); }
+.role-hospital .node-head { border-left: 3px solid var(--hospital); }
+.role-moh      .node-head { border-left: 3px solid var(--moh); }
+.role-patient  .node-head { border-left: 3px solid var(--patient); }
+.role-root     .node-head { border-left: 3px solid #f97316; background: #1a0f05; border-color: #f97316; }
+
+/* ── ACTION (button/link) items ── */
+.actions { margin: 2px 0 2px 20px; padding-left: 20px; border-left: 1px dashed #1e3a4a; }
+.action-item {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 5px 8px; margin: 2px 0; border-radius: 6px;
+  background: #0a1422; border: 1px solid #1a3040;
+  font-size: 11px; max-width: 600px;
+  position: relative; padding-left: 16px;
+}
+.action-item::before { content: ''; position: absolute; left: 0; top: 12px; width: 16px; height: 1px; background: #1e3a4a; }
+.action-icon { font-size: 12px; flex-shrink: 0; margin-top: 1px; }
+.action-label { color: #cbd5e1; font-weight: 600; flex-shrink: 0; }
+.action-arrow { color: #374151; flex-shrink: 0; }
+.action-dest  { color: var(--public); font-family: monospace; font-size: 10px; }
+.action-dest.page-link { color: #67e8f9; }
+.action-dest.api-call  { color: #86efac; }
+.action-dest.modal     { color: #fde68a; }
+.action-dest.action-only { color: #fb923c; }
+.action-method { font-size: 9px; font-weight: 700; padding: 1px 4px; border-radius: 3px; flex-shrink: 0; }
+.GET    { background:#1d4ed8; color:#bfdbfe; }
+.POST   { background:#166534; color:#bbf7d0; }
+.PATCH  { background:#92400e; color:#fde68a; }
+.DELETE { background:#7f1d1d; color:#fecaca; }
+
+/* ── SECTION HEADER (role group) ── */
+.section-head {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 16px; border-radius: 10px; margin: 24px 0 8px;
+  border: 1px solid; font-weight: 700; font-size: 13px; cursor: pointer;
+}
+.section-head .sec-toggle { font-size: 12px; transition: transform .2s; }
+.section-head.open .sec-toggle { transform: rotate(90deg); }
+
+.sec-public   { background:#0a1e2e; border-color: var(--public);   color: var(--public); }
+.sec-hospital { background:#071a12; border-color: var(--hospital); color: var(--hospital); }
+.sec-moh      { background:#100a20; border-color: var(--moh);      color: var(--moh); }
+.sec-patient  { background:#1a1000; border-color: var(--patient);  color: var(--patient); }
+
+.section-body { overflow: hidden; }
+
+/* ── TAB GROUP ── */
+.tab-group { margin-left: 28px; padding-left: 20px; border-left: 1px dashed var(--line); }
+.tab-item { position: relative; padding-left: 20px; }
+.tab-item::before { content: ''; position: absolute; left: 0; top: 18px; width: 20px; height: 1px; background: var(--line); }
+.tab-node-head { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 6px; border: 1px solid #1a3040; background: #090f1a; cursor: pointer; margin: 3px 0; font-size: 11px; }
+.tab-node-head:hover { background: #122033; }
+.tab-label { font-weight: 600; color: #93c5fd; }
+.tab-icon  { font-size: 11px; }
+
+/* search highlight */
+.highlight .node-head { background: #1a2e00 !important; border-color: #4ade80 !important; }
+
+/* ── SEARCH ── */
+.search-box { background: var(--card); border: 1px solid var(--border); color: var(--text); padding: 6px 12px; border-radius: 6px; font-size: 12px; width: 200px; }
+.search-box:focus { outline: none; border-color: #2563eb; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <h1>🏥 <span>JUMP</span> — Navigation Tree</h1>
+  <div class="legend">
+    <div class="leg"><div class="leg-dot" style="background:var(--public)"></div>Public</div>
+    <div class="leg"><div class="leg-dot" style="background:var(--hospital)"></div>Hospital Staff</div>
+    <div class="leg"><div class="leg-dot" style="background:var(--moh)"></div>MoH</div>
+    <div class="leg"><div class="leg-dot" style="background:var(--patient)"></div>Patient</div>
+    <div class="leg"><div class="leg-dot" style="background:#67e8f9;border-radius:2px;width:18px;height:9px;"></div>→ Page</div>
+    <div class="leg"><div class="leg-dot" style="background:#86efac;border-radius:2px;width:18px;height:9px;"></div>→ API call</div>
+    <div class="leg"><div class="leg-dot" style="background:#fde68a;border-radius:2px;width:18px;height:9px;"></div>→ Modal</div>
+  </div>
+  <div class="controls">
+    <input class="search-box" id="searchBox" placeholder="🔍 Search pages…" oninput="handleSearch(this.value)">
+    <button class="btn" onclick="expandAll()">Expand All</button>
+    <button class="btn" onclick="collapseAll()">Collapse All</button>
+  </div>
+</div>
+
+<div class="tree-root" id="treeRoot">
+
+<!-- ═══════════════════════════════════════
+     PUBLIC
+════════════════════════════════════════ -->
+<div class="section-head sec-public open" onclick="toggleSection(this)">
+  <span class="sec-toggle">▶</span>
+  🌐 Public — No authentication required
+</div>
+<div class="section-body" id="sec-public">
+
+  <!-- LANDING -->
+  <div class="node role-public">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🏠</span>
+      <span class="node-label">Landing / Login</span>
+      <span class="node-path">/ &nbsp;·&nbsp; /login</span>
+      <span class="node-desc">Hero carousel · login form</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔑</span><span class="action-label">Login button</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/auth/login</span><span class="action-arrow">→</span><span class="action-dest page-link">role-based redirect (see below)</span></div>
+        <div class="action-item"><span class="action-icon">🏥</span><span class="action-label">If role = Hospital Staff</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/dashboard</span></div>
+        <div class="action-item"><span class="action-icon">🏛️</span><span class="action-label">If role = MOH</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/coordination</span></div>
+        <div class="action-item"><span class="action-icon">👤</span><span class="action-label">If role = PATIENT</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patient/dashboard</span></div>
+        <div class="action-item"><span class="action-icon">📝</span><span class="action-label">Register as donor link</span><span class="action-arrow">→</span><span class="action-dest page-link">/register</span></div>
+        <div class="action-item"><span class="action-icon">👤</span><span class="action-label">Sign up link</span><span class="action-arrow">→</span><span class="action-dest page-link">/signup</span></div>
+        <div class="action-item"><span class="action-icon">❓</span><span class="action-label">FAQ link</span><span class="action-arrow">→</span><span class="action-dest page-link">/faq</span></div>
+        <div class="action-item"><span class="action-icon">💡</span><span class="action-label">Awareness link</span><span class="action-arrow">→</span><span class="action-dest page-link">/awareness</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- REGISTER -->
+  <div class="node role-public">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">📋</span>
+      <span class="node-label">Donor Pledge Registration</span>
+      <span class="node-path">/register</span>
+      <span class="node-desc">4-step public form · no login needed</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">1️⃣</span><span class="action-label">Step 1 — Personal info</span><span class="action-arrow">→</span><span class="action-dest modal">validates: national_id (10 digits), name, DOB</span></div>
+        <div class="action-item"><span class="action-icon">▶</span><span class="action-label">Next (Step 1)</span><span class="action-arrow">→</span><span class="action-dest modal">Step 2 (in-page)</span></div>
+        <div class="action-item"><span class="action-icon">2️⃣</span><span class="action-label">Step 2 — Organs to pledge</span><span class="action-arrow">→</span><span class="action-dest modal">checkboxes: kidney, liver, heart, lungs, corneas…</span></div>
+        <div class="action-item"><span class="action-icon">▶</span><span class="action-label">Next (Step 2)</span><span class="action-arrow">→</span><span class="action-dest modal">Step 3 (in-page)</span></div>
+        <div class="action-item"><span class="action-icon">3️⃣</span><span class="action-label">Step 3 — Consent checkbox</span><span class="action-arrow">→</span><span class="action-dest modal">must tick to enable Submit</span></div>
+        <div class="action-item"><span class="action-icon">✅</span><span class="action-label">Submit button</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/portal/register</span><span class="action-arrow">→</span><span class="action-dest modal">email verification sent</span></div>
+        <div class="action-item"><span class="action-icon">4️⃣</span><span class="action-label">Step 4 — Email verification</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/portal/verify (OTP)</span><span class="action-arrow">→</span><span class="action-dest modal">DonorRegistration confirmed · QR card issued</span></div>
+        <div class="action-item"><span class="action-icon">◀</span><span class="action-label">Back button (any step)</span><span class="action-arrow">→</span><span class="action-dest modal">previous step (in-page)</span></div>
+        <div class="action-item"><span class="action-icon">🔙</span><span class="action-label">Back to login link</span><span class="action-arrow">→</span><span class="action-dest page-link">/</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SIGNUP -->
+  <div class="node role-public">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🆕</span>
+      <span class="node-label">Self Sign-Up</span>
+      <span class="node-path">/signup</span>
+      <span class="node-desc">Create patient or staff account</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">✅</span><span class="action-label">Submit button</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/auth/signup</span><span class="action-arrow">→</span><span class="action-dest modal">activation email sent · account inactive</span></div>
+        <div class="action-item"><span class="action-icon">📧</span><span class="action-label">Click activation link in email</span><span class="action-arrow">→</span><span class="action-dest page-link">/activate/:uidb64/:token</span><span class="action-arrow">→</span><span class="action-dest api-call">GET /api/v1/auth/activate/:uid/:token → account activated → /</span></div>
+        <div class="action-item"><span class="action-icon">🔙</span><span class="action-label">Back to login</span><span class="action-arrow">→</span><span class="action-dest page-link">/</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FAQ -->
+  <div class="node role-public">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">❓</span>
+      <span class="node-label">FAQ</span>
+      <span class="node-path">/faq</span>
+      <span class="node-desc">Static FAQ about organ donation</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/portal/faq</span></div>
+        <div class="action-item"><span class="action-icon">🔙</span><span class="action-label">Back / Logo</span><span class="action-arrow">→</span><span class="action-dest page-link">/</span></div>
+        <div class="action-item"><span class="action-icon">📋</span><span class="action-label">Register as donor CTA</span><span class="action-arrow">→</span><span class="action-dest page-link">/register</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- AWARENESS -->
+  <div class="node role-public">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">💡</span>
+      <span class="node-label">Awareness</span>
+      <span class="node-path">/awareness</span>
+      <span class="node-desc">Public education content</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">📋</span><span class="action-label">Register as donor CTA</span><span class="action-arrow">→</span><span class="action-dest page-link">/register</span></div>
+        <div class="action-item"><span class="action-icon">🔙</span><span class="action-label">Back / Logo</span><span class="action-arrow">→</span><span class="action-dest page-link">/</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- DONOR CARD -->
+  <div class="node role-public">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🪪</span>
+      <span class="node-label">QR Donor Card</span>
+      <span class="node-path">/app/card/:token</span>
+      <span class="node-desc">Public token-based · no login needed</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/portal/card/:token</span><span class="action-arrow">→</span><span class="action-dest modal">shows name · pledged organs · QR code</span></div>
+        <div class="action-item"><span class="action-icon">🖨️</span><span class="action-label">Print / Save card</span><span class="action-arrow">→</span><span class="action-dest action-only">browser print dialog</span></div>
+      </div>
+    </div>
+  </div>
+
+</div><!-- /sec-public -->
+
+
+<!-- ═══════════════════════════════════════
+     HOSPITAL STAFF
+════════════════════════════════════════ -->
+<div class="section-head sec-hospital open" onclick="toggleSection(this)">
+  <span class="sec-toggle">▶</span>
+  🏥 Hospital Staff — DOCTOR · NURSE · LAB_TECH · RADIOLOGIST · NEUROLOGIST · HOSPITAL_COORDINATOR
+</div>
+<div class="section-body" id="sec-hospital">
+
+  <!-- SHARED: SIDEBAR + TOPBAR -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🗂️</span>
+      <span class="node-label">Sidebar (present on every /app/* page)</span>
+      <span class="node-desc">role-aware navigation · always visible</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">📊</span><span class="action-label">Dashboard link</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/dashboard</span></div>
+        <div class="action-item"><span class="action-icon">👥</span><span class="action-label">Patients link</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patients</span></div>
+        <div class="action-item"><span class="action-icon">📄</span><span class="action-label">Records link</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/records</span></div>
+        <div class="action-item"><span class="action-icon">🔬</span><span class="action-label">Imaging link</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/imaging</span></div>
+        <div class="action-item"><span class="action-icon">🤖</span><span class="action-label">Intelligence link</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/intelligence</span></div>
+        <div class="action-item"><span class="action-icon">🫀</span><span class="action-label">Donors link</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/donors</span></div>
+        <div class="action-item"><span class="action-icon">🧬</span><span class="action-label">Living Donors link</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/living-donors</span></div>
+        <div class="action-item"><span class="action-icon">🩸</span><span class="action-label">Blood Supply link</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/labs</span></div>
+        <div class="action-item"><span class="action-icon">📜</span><span class="action-label">Activity Log link</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/activity</span></div>
+        <div class="action-item"><span class="action-icon">⚙️</span><span class="action-label">Settings link</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/settings</span></div>
+      </div>
+      <div class="node">
+        <div class="node-head" onclick="toggleNode(this)">
+          <span class="toggle">▶</span>
+          <span class="node-icon">🔔</span>
+          <span class="node-label">Topbar — Notification Bell</span>
+        </div>
+        <div class="children" style="display:none">
+          <div class="actions">
+            <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Bell loads count</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/notifications/unread-count/</span></div>
+            <div class="action-item"><span class="action-icon">🖱️</span><span class="action-label">Click bell icon</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/notifications/</span><span class="action-arrow">→</span><span class="action-dest modal">dropdown list opens</span></div>
+            <div class="action-item"><span class="action-icon">✅</span><span class="action-label">Mark notification read</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/notifications/:id/read/</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="node">
+        <div class="node-head" onclick="toggleNode(this)">
+          <span class="toggle">▶</span>
+          <span class="node-icon">👤</span>
+          <span class="node-label">Topbar — User Menu</span>
+        </div>
+        <div class="children" style="display:none">
+          <div class="actions">
+            <div class="action-item"><span class="action-icon">⚙️</span><span class="action-label">Settings</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/settings</span></div>
+            <div class="action-item"><span class="action-icon">🚪</span><span class="action-label">Logout</span><span class="action-arrow">→</span><span class="action-dest action-only">clears localStorage tokens → /</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- DASHBOARD -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">📊</span>
+      <span class="node-label">Dashboard</span>
+      <span class="node-path">/app/dashboard</span>
+      <span class="node-desc">Stats · recent patients · pending matches</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/patients/ · /coordination/matches/ · /coordination/waiting-list</span></div>
+        <div class="action-item"><span class="action-icon">👤</span><span class="action-label">Click patient name (recent list)</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patients/:id</span></div>
+        <div class="action-item"><span class="action-icon">👥</span><span class="action-label">View All Patients button</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patients</span></div>
+        <div class="action-item"><span class="action-icon">🫀</span><span class="action-label">Click match alert card</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/donors</span></div>
+        <div class="action-item"><span class="action-icon">➕</span><span class="action-label">Quick: New Patient shortcut</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patients/new</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PATIENTS LIST -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">👥</span>
+      <span class="node-label">Patients List</span>
+      <span class="node-path">/app/patients</span>
+      <span class="node-desc">Searchable table · drag-drop import</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/patients/</span></div>
+        <div class="action-item"><span class="action-icon">➕</span><span class="action-label">New Patient button</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patients/new</span></div>
+        <div class="action-item"><span class="action-icon">🔍</span><span class="action-label">Search input (type)</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/patients/?search=… (filters by name EN/AR · national_id)</span></div>
+        <div class="action-item"><span class="action-icon">🖱️</span><span class="action-label">Click patient row</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patients/:id</span></div>
+        <div class="action-item"><span class="action-icon">📁</span><span class="action-label">Drag & drop file onto list</span><span class="action-arrow">→</span><span class="action-dest modal">Import modal opens</span></div>
+        <div class="action-item"><span class="action-icon">📤</span><span class="action-label">Confirm import in modal</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/records/patient-file/import/</span><span class="action-arrow">→</span><span class="action-dest modal">duplicate check · creates patient if new</span></div>
+        <div class="action-item"><span class="action-icon">❌</span><span class="action-label">Cancel import modal</span><span class="action-arrow">→</span><span class="action-dest modal">closes modal · stays on page</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- NEW PATIENT -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">➕</span>
+      <span class="node-label">New Patient</span>
+      <span class="node-path">/app/patients/new</span>
+      <span class="node-desc">Create patient form</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">✅</span><span class="action-label">Save / Submit button</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/patients/</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patients/:id (new patient detail)</span></div>
+        <div class="action-item"><span class="action-icon">❌</span><span class="action-label">Cancel button</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patients</span></div>
+        <div class="action-item"><span class="action-icon">⚠️</span><span class="action-label">Validation error</span><span class="action-arrow">→</span><span class="action-dest modal">inline errors · stays on page</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PATIENT DETAIL -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🗂️</span>
+      <span class="node-label">Patient Detail</span>
+      <span class="node-path">/app/patients/:id</span>
+      <span class="node-desc">8-tab master record · most complex page</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/patients/:id/ · /records/documents/ · /records/viability/:id · /patients/:id/history/ · /coordination/brain-death/by-patient/:id/</span></div>
+        <div class="action-item"><span class="action-icon">✏️</span><span class="action-label">Edit patient button</span><span class="action-arrow">→</span><span class="action-method PATCH">PATCH</span><span class="action-dest api-call">/api/v1/patients/:id/</span></div>
+        <div class="action-item"><span class="action-icon">◀</span><span class="action-label">Back to patients</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patients</span></div>
+      </div>
+
+      <!-- TABS -->
+      <div class="tab-group">
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">📋</span><span class="tab-label">Tab: Overview</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">👁️</span><span class="action-label">View vitals, basic info</span><span class="action-arrow">→</span><span class="action-dest action-only">read-only display</span></div>
+              <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/patients/:id/vitals/</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">📝</span><span class="tab-label">Tab: Notes (Clinical)</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Tab loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/patients/:id/notes/</span></div>
+              <div class="action-item"><span class="action-icon">➕</span><span class="action-label">Add Note button</span><span class="action-arrow">→</span><span class="action-dest modal">note form modal opens (kind + body + is_critical)</span></div>
+              <div class="action-item"><span class="action-icon">✅</span><span class="action-label">Save note (in modal)</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/patients/:id/notes/</span><span class="action-arrow">→</span><span class="action-dest modal">modal closes · list refreshes</span></div>
+              <div class="action-item"><span class="action-icon">❌</span><span class="action-label">Cancel modal</span><span class="action-arrow">→</span><span class="action-dest modal">modal closes · no change</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">🧪</span><span class="tab-label">Tab: Labs</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Tab loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/patients/:id/labs/</span></div>
+              <div class="action-item"><span class="action-icon">📤</span><span class="action-label">Upload lab report</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/records (with patient pre-selected)</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">🩻</span><span class="tab-label">Tab: Imaging</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Tab loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/records/documents/?patient=:id&kind=imaging</span></div>
+              <div class="action-item"><span class="action-icon">📤</span><span class="action-label">Upload imaging</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/imaging</span></div>
+              <div class="action-item"><span class="action-icon">🤖</span><span class="action-label">AI Q&A button on finding</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/imaging</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">📄</span><span class="tab-label">Tab: Documents</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Tab loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/records/documents/?patient=:id</span></div>
+              <div class="action-item"><span class="action-icon">📤</span><span class="action-label">Upload Document button</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/records</span></div>
+              <div class="action-item"><span class="action-icon">👁️</span><span class="action-label">View document (click row)</span><span class="action-arrow">→</span><span class="action-dest modal">extracted fields panel opens</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">🏥</span><span class="tab-label">Tab: Diagnoses</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Tab loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/patients/:id/history/</span></div>
+              <div class="action-item"><span class="action-icon">➕</span><span class="action-label">Add diagnosis button</span><span class="action-arrow">→</span><span class="action-dest modal">history entry form modal (kind: diagnosis/medication/lab_result…)</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">💚</span><span class="tab-label">Tab: Graft Health</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Tab loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/patients/:id/graft-health/</span></div>
+              <div class="action-item"><span class="action-icon">🤖</span><span class="action-label">Generate AI report button</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/records/patient-file/generate/ (Celery task → returns when ready)</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">🫀</span><span class="tab-label">Tab: Donor Status</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">👁️</span><span class="action-label">View donor status badge</span><span class="action-arrow">→</span><span class="action-dest action-only">shows donor_status field (read)</span></div>
+              <div class="action-item"><span class="action-icon">🧠</span><span class="action-label">Initiate Brain Death Assessment</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/brain-death/:patientId</span></div>
+              <div class="action-item"><span class="action-icon">➕</span><span class="action-label">Register as Donor button</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/donors/new (pre-filled)</span></div>
+              <div class="action-item"><span class="action-icon">🪪</span><span class="action-label">View QR Donor Card</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/card/:token</span></div>
+            </div>
+          </div>
+        </div>
+
+      </div><!-- /tab-group -->
+    </div>
+  </div>
+
+  <!-- RECORDS -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">📤</span>
+      <span class="node-label">Records / OCR Upload</span>
+      <span class="node-path">/app/records</span>
+      <span class="node-desc">Upload documents · AI extraction</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/records/documents/</span></div>
+        <div class="action-item"><span class="action-icon">📁</span><span class="action-label">Choose file (file picker)</span><span class="action-arrow">→</span><span class="action-dest modal">file selected · preview shown</span></div>
+        <div class="action-item"><span class="action-icon">🔗</span><span class="action-label">Select patient dropdown</span><span class="action-arrow">→</span><span class="action-dest modal">links document to patient</span></div>
+        <div class="action-item"><span class="action-icon">📂</span><span class="action-label">Select document kind</span><span class="action-arrow">→</span><span class="action-dest modal">prescription · lab_report · radiology_report · imaging</span></div>
+        <div class="action-item"><span class="action-icon">📤</span><span class="action-label">Upload button</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/records/documents/ (multipart · max 10MB)</span><span class="action-arrow">→</span><span class="action-dest modal">OCR runs · extracted fields panel appears</span></div>
+        <div class="action-item"><span class="action-icon">👤</span><span class="action-label">Click patient name in document list</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patients/:id</span></div>
+        <div class="action-item"><span class="action-icon">👁️</span><span class="action-label">Expand extracted fields</span><span class="action-arrow">→</span><span class="action-dest action-only">shows field_name · value · confidence score</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- OCR IMAGING -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🔬</span>
+      <span class="node-label">OCR Imaging / AI Q&A</span>
+      <span class="node-path">/app/imaging</span>
+      <span class="node-desc">Ultrasound analysis · AI chatbox</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">📁</span><span class="action-label">Upload ultrasound (PDF/JPG/PNG)</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/records/documents/ (kind=imaging)</span><span class="action-arrow">→</span><span class="action-dest modal">findings panel: kidney_length · cortical_thickness · resistive_index · steatosis_grade…</span></div>
+        <div class="action-item"><span class="action-icon">🤖</span><span class="action-label">Type question in AI chat + Send</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/records/ask/</span><span class="action-arrow">→</span><span class="action-dest modal">AI response appears in chat</span></div>
+        <div class="action-item"><span class="action-icon">👤</span><span class="action-label">Link to patient</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patients/:id</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- INTELLIGENCE -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🤖</span>
+      <span class="node-label">AI Intelligence</span>
+      <span class="node-path">/app/intelligence</span>
+      <span class="node-desc">3 AI tools: viability · risk · drugs</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="tab-group">
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">🫀</span><span class="tab-label">Tab: Organ Viability</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">🔗</span><span class="action-label">Select donor</span><span class="action-arrow">→</span><span class="action-dest modal">dropdown from donor list</span></div>
+              <div class="action-item"><span class="action-icon">🫀</span><span class="action-label">Select organ</span><span class="action-arrow">→</span><span class="action-dest modal">kidney / liver</span></div>
+              <div class="action-item"><span class="action-icon">▶</span><span class="action-label">Run Assessment button</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/intelligence/suitability</span><span class="action-arrow">→</span><span class="action-dest modal">score · recommendation · key_factors</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">📊</span><span class="tab-label">Tab: Recipient Risk</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">🔗</span><span class="action-label">Select recipient patient</span><span class="action-arrow">→</span><span class="action-dest modal">dropdown from patient list</span></div>
+              <div class="action-item"><span class="action-icon">▶</span><span class="action-label">Assess Risk button</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/intelligence/recipient-risk</span><span class="action-arrow">→</span><span class="action-dest modal">1yr · 5yr survival · risk_factors · monitoring plan</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">💊</span><span class="tab-label">Tab: Drug Interactions</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">🔗</span><span class="action-label">Select patient</span><span class="action-arrow">→</span><span class="action-dest modal">dropdown</span></div>
+              <div class="action-item"><span class="action-icon">💊</span><span class="action-label">Type candidate drug name</span><span class="action-arrow">→</span><span class="action-dest modal">text input</span></div>
+              <div class="action-item"><span class="action-icon">▶</span><span class="action-label">Check button</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/intelligence/drug-interaction</span><span class="action-arrow">→</span><span class="action-dest modal">severity · interactions · alternatives</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- DONORS -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🫀</span>
+      <span class="node-label">Donors & Matches</span>
+      <span class="node-path">/app/donors</span>
+      <span class="node-desc">Donor registry · cold-ischemia countdown</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/coordination/donors/</span></div>
+        <div class="action-item"><span class="action-icon">➕</span><span class="action-label">New Donor button</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/donors/new</span></div>
+        <div class="action-item"><span class="action-icon">🖱️</span><span class="action-label">Click donor row</span><span class="action-arrow">→</span><span class="action-dest modal">donor detail panel opens</span></div>
+        <div class="action-item"><span class="action-icon">⏱️</span><span class="action-label">Cold-ischemia timer (live)</span><span class="action-arrow">→</span><span class="action-dest action-only">ticks down · color changes: green→orange→red→critical</span></div>
+        <div class="action-item"><span class="action-icon">📄</span><span class="action-label">Generate Family Consent</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/coordination/family-consent/generate</span><span class="action-arrow">→</span><span class="action-dest modal">PDF generated · download link</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- NEW DONOR WIZARD -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🧙</span>
+      <span class="node-label">New Donor Wizard</span>
+      <span class="node-path">/app/donors/new</span>
+      <span class="node-desc">Pathway picker · 5-step wizard</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">💀</span><span class="action-label">Choose: Deceased pathway</span><span class="action-arrow">→</span><span class="action-dest modal">Step 1: Identity (name · NID · DOB · sex · blood type)</span></div>
+        <div class="action-item"><span class="action-icon">▶</span><span class="action-label">Next → Step 2: Cause of Death</span><span class="action-arrow">→</span><span class="action-dest modal">CVA · TBI · Anoxia · CNS tumor · Other</span></div>
+        <div class="action-item"><span class="action-icon">▶</span><span class="action-label">Next → Step 3: Organs Pledged</span><span class="action-arrow">→</span><span class="action-dest modal">checkboxes: kidney · liver · heart · lungs · corneas</span></div>
+        <div class="action-item"><span class="action-icon">▶</span><span class="action-label">Next → Step 4: Family Contact</span><span class="action-arrow">→</span><span class="action-dest modal">family_contact_name · phone · consent_type</span></div>
+        <div class="action-item"><span class="action-icon">▶</span><span class="action-label">Next → Step 5: Review + Submit</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/coordination/donors/</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/donors</span></div>
+        <div class="action-item"><span class="action-icon">🧬</span><span class="action-label">Choose: Living pathway</span><span class="action-arrow">→</span><span class="action-dest modal">Step 1: Select donor patient from search</span></div>
+        <div class="action-item"><span class="action-icon">▶</span><span class="action-label">Next → Step 2: Donation kind</span><span class="action-arrow">→</span><span class="action-dest modal">directed / altruistic</span></div>
+        <div class="action-item"><span class="action-icon">▶</span><span class="action-label">Next → Step 3: Organs offered</span><span class="action-arrow">→</span><span class="action-dest modal">kidney / partial liver</span></div>
+        <div class="action-item"><span class="action-icon">▶</span><span class="action-label">Next → Step 4: Notes</span><span class="action-arrow">→</span><span class="action-dest modal">relationship · recipient name · notes</span></div>
+        <div class="action-item"><span class="action-icon">▶</span><span class="action-label">Next → Step 5: Review + Submit</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/coordination/living-donors/</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/living-donors</span></div>
+        <div class="action-item"><span class="action-icon">◀</span><span class="action-label">Back button (any step)</span><span class="action-arrow">→</span><span class="action-dest modal">previous step</span></div>
+        <div class="action-item"><span class="action-icon">❌</span><span class="action-label">Cancel</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/donors</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- LIVING DONORS -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🧬</span>
+      <span class="node-label">Living Donor Profiles</span>
+      <span class="node-path">/app/living-donors</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/coordination/living-donor-profiles/</span></div>
+        <div class="action-item"><span class="action-icon">➕</span><span class="action-label">Quick Register form — Submit</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/coordination/living-donor-profiles/</span><span class="action-arrow">→</span><span class="action-dest modal">profile added to list</span></div>
+        <div class="action-item"><span class="action-icon">🖱️</span><span class="action-label">Click profile row</span><span class="action-arrow">→</span><span class="action-dest modal">profile detail panel</span></div>
+        <div class="action-item"><span class="action-icon">📝</span><span class="action-label">Upgrade to full application</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/donors/new (living pathway · pre-filled)</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- BRAIN DEATH -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🧠</span>
+      <span class="node-label">Brain Death Assessment</span>
+      <span class="node-path">/app/brain-death/:patientId</span>
+      <span class="node-desc">Two-neurologist legal confirmation</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/patients/:id/ · /coordination/brain-death/by-patient/:id/</span></div>
+        <div class="action-item"><span class="action-icon">🔢</span><span class="action-label">Enter GCS score</span><span class="action-arrow">→</span><span class="action-dest action-only">must be ≤ 8 to complete</span></div>
+        <div class="action-item"><span class="action-icon">🌬️</span><span class="action-label">Set Apnea test result</span><span class="action-arrow">→</span><span class="action-dest modal">pending / pass / fail</span></div>
+        <div class="action-item"><span class="action-icon">👨‍⚕️</span><span class="action-label">Neurologist 1 — Confirm slot</span><span class="action-arrow">→</span><span class="action-method PATCH">PATCH</span><span class="action-dest api-call">/api/v1/coordination/brain-death/:id/ (confirmed_by_neurologist_1 + confirmed_at_1)</span></div>
+        <div class="action-item"><span class="action-icon">👩‍⚕️</span><span class="action-label">Neurologist 2 — Confirm slot</span><span class="action-arrow">→</span><span class="action-method PATCH">PATCH</span><span class="action-dest api-call">/api/v1/coordination/brain-death/:id/ (confirmed_by_neurologist_2 · must be different user)</span></div>
+        <div class="action-item"><span class="action-icon">🕐</span><span class="action-label">Set Time of Declaration</span><span class="action-arrow">→</span><span class="action-dest action-only">datetime picker</span></div>
+        <div class="action-item"><span class="action-icon">✅</span><span class="action-label">Submit (all gates passed)</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/coordination/brain-death/</span><span class="action-arrow">→</span><span class="action-dest modal">status: brain_death_confirmed · patient updated</span></div>
+        <div class="action-item"><span class="action-icon">◀</span><span class="action-label">Back to patient</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patients/:id</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- LABS -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🩸</span>
+      <span class="node-label">Blood Supply / Labs</span>
+      <span class="node-path">/app/labs</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/surveillance/hospitals</span><span class="action-arrow">→</span><span class="action-dest action-only">read-only blood supply totals by type (O+ O- A+ A- B+ B- AB+ AB-)</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ACTIVITY LOG -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">📜</span>
+      <span class="node-label">Activity Log</span>
+      <span class="node-path">/app/activity</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/history/</span></div>
+        <div class="action-item"><span class="action-icon">🔍</span><span class="action-label">Filter by action type</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/history/?action=note.create</span></div>
+        <div class="action-item"><span class="action-icon">🔍</span><span class="action-label">Filter by entity type</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/history/?entity_type=Patient</span></div>
+        <div class="action-item"><span class="action-icon">▼</span><span class="action-label">Expand row</span><span class="action-arrow">→</span><span class="action-dest modal">shows before/after diff JSON</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SETTINGS -->
+  <div class="node role-hospital">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">⚙️</span>
+      <span class="node-label">Settings</span>
+      <span class="node-path">/app/settings</span>
+      <span class="node-desc">All roles</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🌍</span><span class="action-label">Language toggle (EN ↔ AR)</span><span class="action-arrow">→</span><span class="action-dest action-only">updates i18n context · UI re-renders</span></div>
+        <div class="action-item"><span class="action-icon">🌙</span><span class="action-label">Theme toggle (dark/light)</span><span class="action-arrow">→</span><span class="action-dest action-only">toggles dark class on root</span></div>
+        <div class="action-item"><span class="action-icon">✏️</span><span class="action-label">Edit account info</span><span class="action-arrow">→</span><span class="action-method PATCH">PATCH</span><span class="action-dest api-call">/api/v1/me</span></div>
+        <div class="action-item"><span class="action-icon">🔑</span><span class="action-label">Change password</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/auth/change-password</span></div>
+      </div>
+    </div>
+  </div>
+
+</div><!-- /sec-hospital -->
+
+
+<!-- ═══════════════════════════════════════
+     MOH
+════════════════════════════════════════ -->
+<div class="section-head sec-moh open" onclick="toggleSection(this)">
+  <span class="sec-toggle">▶</span>
+  🏛️ Ministry of Health (MoH) — MOH role only · national view
+</div>
+<div class="section-body" id="sec-moh">
+
+  <!-- COORDINATION -->
+  <div class="node role-moh">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🤝</span>
+      <span class="node-label">Match Coordination</span>
+      <span class="node-path">/app/coordination</span>
+      <span class="node-desc">Transplant match approval · cold-ischemia timers</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/coordination/matches/ · /coordination/living-donors/</span></div>
+      </div>
+      <div class="tab-group">
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">🟢</span><span class="tab-label">Tab: Active Matches</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">⏱️</span><span class="action-label">Cold-ischemia countdown (live ticker)</span><span class="action-arrow">→</span><span class="action-dest action-only">Celery beats every 60s · color: green→orange→red→critical</span></div>
+              <div class="action-item"><span class="action-icon">👁️</span><span class="action-label">View match card (click)</span><span class="action-arrow">→</span><span class="action-dest modal">donor info · recipient info · compatibility_score · readiness checklist</span></div>
+              <div class="action-item"><span class="action-icon">🔗</span><span class="action-label">Connect button</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/coordination/matches/:id/connect/</span><span class="action-arrow">→</span><span class="action-dest modal">status → connected</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">🟡</span><span class="tab-label">Tab: Pending Approval</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">✅</span><span class="action-label">Approve button</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/coordination/matches/:id/approve/</span><span class="action-arrow">→</span><span class="action-dest modal">status → approved · moves to Active tab</span></div>
+              <div class="action-item"><span class="action-icon">❌</span><span class="action-label">Reject button</span><span class="action-arrow">→</span><span class="action-method PATCH">PATCH</span><span class="action-dest api-call">/api/v1/coordination/matches/:id/ (status=cancelled)</span></div>
+              <div class="action-item"><span class="action-icon">✔️</span><span class="action-label">Readiness checklist items</span><span class="action-arrow">→</span><span class="action-method PATCH">PATCH</span><span class="action-dest api-call">/api/v1/coordination/readiness/:match_id (blood_supply_ok · icu_bed_ok · surgical_team_ok · recipient_prepped_ok)</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">🕐</span><span class="tab-label">Tab: History</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">👁️</span><span class="action-label">View completed/expired matches</span><span class="action-arrow">→</span><span class="action-dest action-only">read-only · status: connected · expired · cancelled</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">🧬</span><span class="tab-label">Tab: Living Donors</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/coordination/living-donors/ (status=submitted_to_moh)</span></div>
+              <div class="action-item"><span class="action-icon">✅</span><span class="action-label">Approve + JCOTD number</span><span class="action-arrow">→</span><span class="action-method PATCH">PATCH</span><span class="action-dest api-call">/api/v1/coordination/living-donors/:id/ (status=moh_approved · jcotd_approval_number)</span></div>
+              <div class="action-item"><span class="action-icon">❌</span><span class="action-label">Reject + decision note</span><span class="action-arrow">→</span><span class="action-method PATCH">PATCH</span><span class="action-dest api-call">/api/v1/coordination/living-donors/:id/ (status=moh_rejected · moh_decision_note)</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">🫘</span><span class="tab-label">Tab: Kidney Allocation</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Select donor</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/coordination/allocation/kidney/:donor_id/</span><span class="action-arrow">→</span><span class="action-dest modal">KDPI/EPTS ranked recipient list</span></div>
+              <div class="action-item"><span class="action-icon">📋</span><span class="action-label">Ranked waitlist</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/coordination/waitlist/kidney/</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-item">
+          <div class="tab-node-head" onclick="toggleNode(this)">
+            <span class="toggle">▶</span><span class="tab-icon">🟤</span><span class="tab-label">Tab: Liver Allocation</span>
+          </div>
+          <div class="children" style="display:none">
+            <div class="actions">
+              <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Select donor</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/coordination/allocation/liver/:donor_id/</span><span class="action-arrow">→</span><span class="action-dest modal">MELD-Na/PELD ranked recipient list</span></div>
+              <div class="action-item"><span class="action-icon">📋</span><span class="action-label">Ranked waitlist</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/coordination/waitlist/liver/</span></div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- SURVEILLANCE -->
+  <div class="node role-moh">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🗺️</span>
+      <span class="node-label">National Surveillance</span>
+      <span class="node-path">/app/surveillance</span>
+      <span class="node-desc">Jordan map · charts · AI insights</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/surveillance/outbreaks · /governorates · /utilization · /mortality · /hospitals · /insights</span></div>
+        <div class="action-item"><span class="action-icon">📍</span><span class="action-label">Click hospital marker on map</span><span class="action-arrow">→</span><span class="action-dest modal">popup: hospital name · ICU beds · blood supply · readiness score</span></div>
+        <div class="action-item"><span class="action-icon">🦠</span><span class="action-label">Click outbreak pin on map</span><span class="action-arrow">→</span><span class="action-dest modal">outbreak details: disease · severity · affected area</span></div>
+        <div class="action-item"><span class="action-icon">🏥</span><span class="action-label">Filter by hospital dropdown</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/surveillance/hospitals?hospital=:id</span><span class="action-arrow">→</span><span class="action-dest modal">scoped readiness view</span></div>
+        <div class="action-item"><span class="action-icon">📊</span><span class="action-label">Utilization chart (bar)</span><span class="action-arrow">→</span><span class="action-dest action-only">shows expired · refused · unsuitable · no_match by month</span></div>
+        <div class="action-item"><span class="action-icon">📉</span><span class="action-label">Mortality chart (line)</span><span class="action-arrow">→</span><span class="action-dest action-only">shows deaths + avg_wait by month</span></div>
+        <div class="action-item"><span class="action-icon">⚠️</span><span class="action-label">Low ICU alert (&lt; 2 beds)</span><span class="action-arrow">→</span><span class="action-dest modal">alert banner: hospital name · current beds</span></div>
+        <div class="action-item"><span class="action-icon">🩸</span><span class="action-label">Low blood alert (&lt; 5 units)</span><span class="action-arrow">→</span><span class="action-dest modal">alert banner: hospital · blood type · units remaining</span></div>
+        <div class="action-item"><span class="action-icon">🤖</span><span class="action-label">AI Insights panel item (click)</span><span class="action-arrow">→</span><span class="action-dest modal">severity · category · message · recommended_action</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- USERS -->
+  <div class="node role-moh">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">👥</span>
+      <span class="node-label">User Management</span>
+      <span class="node-path">/app/users</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/users/ · /hospitals</span></div>
+        <div class="action-item"><span class="action-icon">➕</span><span class="action-label">Create User button / form submit</span><span class="action-arrow">→</span><span class="action-method POST">POST</span><span class="action-dest api-call">/api/v1/users/ (full_name · email · role · hospital · password)</span><span class="action-arrow">→</span><span class="action-dest modal">user added to list</span></div>
+        <div class="action-item"><span class="action-icon">✅</span><span class="action-label">Activate user toggle</span><span class="action-arrow">→</span><span class="action-method PATCH">PATCH</span><span class="action-dest api-call">/api/v1/users/:id/ (is_active=true)</span></div>
+        <div class="action-item"><span class="action-icon">🚫</span><span class="action-label">Deactivate user toggle</span><span class="action-arrow">→</span><span class="action-method DELETE">DELETE</span><span class="action-dest api-call">/api/v1/users/:id/</span></div>
+        <div class="action-item"><span class="action-icon">🔍</span><span class="action-label">Search / filter by role or hospital</span><span class="action-arrow">→</span><span class="action-dest modal">client-side filter</span></div>
+        <div class="action-item"><span class="action-icon">📧</span><span class="action-label">Email auto-suggest (on name input)</span><span class="action-arrow">→</span><span class="action-dest action-only">auto-fills email from name pattern</span></div>
+      </div>
+    </div>
+  </div>
+
+</div><!-- /sec-moh -->
+
+
+<!-- ═══════════════════════════════════════
+     PATIENT PORTAL
+════════════════════════════════════════ -->
+<div class="section-head sec-patient open" onclick="toggleSection(this)">
+  <span class="sec-toggle">▶</span>
+  👤 Patient Portal — PATIENT role · self-service view of own records
+</div>
+<div class="section-body" id="sec-patient">
+
+  <!-- PATIENT DASHBOARD -->
+  <div class="node role-patient">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">📊</span>
+      <span class="node-label">Patient Dashboard</span>
+      <span class="node-path">/app/patient/dashboard</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/patients/my/history/ · /patients/my/labs/ · /patients/my/vitals/ · /patients/my/relatives/</span></div>
+        <div class="action-item"><span class="action-icon">📈</span><span class="action-label">Vitals area chart</span><span class="action-arrow">→</span><span class="action-dest action-only">read-only visualization by date</span></div>
+        <div class="action-item"><span class="action-icon">📊</span><span class="action-label">Labs bar chart (last 12)</span><span class="action-arrow">→</span><span class="action-dest action-only">read-only visualization</span></div>
+        <div class="action-item"><span class="action-icon">📋</span><span class="action-label">History entry (click)</span><span class="action-arrow">→</span><span class="action-dest modal">detail panel: kind · title · body · recorded_at</span></div>
+        <div class="action-item"><span class="action-icon">👤</span><span class="action-label">My Profile link</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patient/profile</span></div>
+        <div class="action-item"><span class="action-icon">🏥</span><span class="action-label">My Hospitals link</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patient/hospitals</span></div>
+        <div class="action-item"><span class="action-icon">👨‍👩‍👧</span><span class="action-label">My Relatives link</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patient/relatives</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PATIENT PROFILE -->
+  <div class="node role-patient">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">✏️</span>
+      <span class="node-label">My Profile</span>
+      <span class="node-path">/app/patient/profile</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">✅</span><span class="action-label">Save changes</span><span class="action-arrow">→</span><span class="action-method PATCH">PATCH</span><span class="action-dest api-call">/api/v1/me</span></div>
+        <div class="action-item"><span class="action-icon">◀</span><span class="action-label">Back</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patient/dashboard</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PATIENT HOSPITALS -->
+  <div class="node role-patient">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">🏥</span>
+      <span class="node-label">My Hospitals</span>
+      <span class="node-path">/app/patient/hospitals</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-dest action-only">list of hospitals the patient is registered at · read-only</span></div>
+        <div class="action-item"><span class="action-icon">◀</span><span class="action-label">Back</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patient/dashboard</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PATIENT RELATIVES -->
+  <div class="node role-patient">
+    <div class="node-head" onclick="toggleNode(this)">
+      <span class="toggle">▶</span>
+      <span class="node-icon">👨‍👩‍👧</span>
+      <span class="node-label">My Relatives</span>
+      <span class="node-path">/app/patient/relatives</span>
+    </div>
+    <div class="children" style="display:none">
+      <div class="actions">
+        <div class="action-item"><span class="action-icon">🔃</span><span class="action-label">Page loads</span><span class="action-arrow">→</span><span class="action-method GET">GET</span><span class="action-dest api-call">/api/v1/patients/my/relatives/</span></div>
+        <div class="action-item"><span class="action-icon">➕</span><span class="action-label">Add relative button</span><span class="action-arrow">→</span><span class="action-dest modal">form: name · relationship · contact</span></div>
+        <div class="action-item"><span class="action-icon">🗑️</span><span class="action-label">Remove relative</span><span class="action-arrow">→</span><span class="action-method DELETE">DELETE</span><span class="action-dest api-call">/api/v1/patients/my/relatives/:id/</span></div>
+        <div class="action-item"><span class="action-icon">◀</span><span class="action-label">Back</span><span class="action-arrow">→</span><span class="action-dest page-link">/app/patient/dashboard</span></div>
+      </div>
+    </div>
+  </div>
+
+</div><!-- /sec-patient -->
+
+</div><!-- /tree-root -->
+
+<script>
+function toggleNode(head) {
+  const children = head.nextElementSibling;
+  const toggle   = head.querySelector('.toggle');
+  if (!children || children.classList.contains('actions') || children.classList.contains('tab-group')) return;
+  const open = children.style.display !== 'none';
+  children.style.display = open ? 'none' : 'block';
+  if (toggle) { toggle.classList.toggle('open', !open); head.classList.toggle('open', !open); }
+}
+
+function toggleSection(head) {
+  const body = head.nextElementSibling;
+  const tog  = head.querySelector('.sec-toggle');
+  const open = body.style.display !== 'none';
+  body.style.display = open ? 'none' : 'block';
+  head.classList.toggle('open', !open);
+}
+
+function expandAll() {
+  document.querySelectorAll('.children').forEach(c => c.style.display = 'block');
+  document.querySelectorAll('.toggle').forEach(t => t.classList.add('open'));
+  document.querySelectorAll('.node-head').forEach(h => h.classList.add('open'));
+  document.querySelectorAll('.section-body').forEach(b => b.style.display = 'block');
+}
+
+function collapseAll() {
+  document.querySelectorAll('.children').forEach(c => c.style.display = 'none');
+  document.querySelectorAll('.toggle').forEach(t => t.classList.remove('open'));
+  document.querySelectorAll('.node-head').forEach(h => h.classList.remove('open'));
+}
+
+function handleSearch(val) {
+  const q = val.trim().toLowerCase();
+  document.querySelectorAll('.highlight').forEach(el => el.classList.remove('highlight'));
+  if (!q) return;
+  document.querySelectorAll('.node').forEach(node => {
+    const head = node.querySelector('.node-head');
+    if (!head) return;
+    const text = head.textContent.toLowerCase();
+    if (text.includes(q)) {
+      node.classList.add('highlight');
+      // expand parents
+      let parent = node.parentElement;
+      while (parent) {
+        if (parent.classList.contains('children')) {
+          parent.style.display = 'block';
+          const ph = parent.previousElementSibling;
+          if (ph) { ph.classList.add('open'); const t = ph.querySelector('.toggle'); if(t) t.classList.add('open'); }
+        }
+        if (parent.classList.contains('section-body')) {
+          parent.style.display = 'block';
+          const sh = parent.previousElementSibling;
+          if (sh) sh.classList.add('open');
+        }
+        parent = parent.parentElement;
+      }
+    }
+  });
+}
+
+// init: all sections open, nodes collapsed
+document.querySelectorAll('.section-head').forEach(h => h.classList.add('open'));
+</script>
+</body>
+</html>
