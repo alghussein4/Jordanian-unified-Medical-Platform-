@@ -1,6 +1,5 @@
 from django.conf import settings
 from django.db import models
-from pgvector.django import VectorField
 
 DOC_KIND = (
     ("prescription", "Prescription"),
@@ -90,7 +89,7 @@ class ReportChunk(models.Model):
     )
     chunk_index = models.IntegerField(default=0)
     text = models.TextField()
-    embedding = VectorField(dimensions=768)
+    embedding_json = models.JSONField(null=True, blank=True)  # fallback when pgvector not installed
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
