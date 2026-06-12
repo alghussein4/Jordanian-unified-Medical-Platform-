@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
 import { useT } from "../../lib/i18n";
+import { loginAr } from "../../lib/i18n.login.ar";
 import { Icon } from "../../components/Icons";
 import { HeroCarousel } from "../../components/HeroCarousel";
 
@@ -11,8 +12,16 @@ const APP_VERSION = "v2.4.1 · 2026";
 
 export default function Landing() {
   const { user, login } = useAuth();
-  const { t, lang } = useT();
+  const { t: baseT, lang: baseLang } = useT();
   const nav = useNavigate();
+
+  // Login-page-only Arabic toggle. Off by default; flipping it swaps the
+  // strings (via loginAr, with English fallback) and the layout direction
+  // without touching the global i18n provider or any other page.
+  const [ar, setAr] = useState(false);
+  const lang = ar ? "ar" : baseLang;
+  const t = (key, fallback) =>
+    ar ? loginAr[key] ?? baseT(key, fallback) : baseT(key, fallback);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -127,7 +136,19 @@ export default function Landing() {
   }, [faqs]);
 
   return (
-    <div className="min-h-screen w-full bg-bg text-text">
+    <div className="min-h-screen w-full bg-bg text-text" dir={ar ? "rtl" : "ltr"}>
+      {/* Login-page language toggle — small pill fixed in the top corner. */}
+      <button
+        type="button"
+        onClick={() => setAr((v) => !v)}
+        className="fixed top-4 right-4 z-50 inline-flex items-center gap-1.5 rounded-full border border-border bg-surface/90 backdrop-blur px-3 py-1.5 text-sm font-semibold shadow-sm hover:bg-elevated transition"
+        aria-label={ar ? "Switch to English" : "التبديل إلى العربية"}
+        title={ar ? "Switch to English" : "التبديل إلى العربية"}
+      >
+        <Icon.Globe />
+        <span>{ar ? "EN" : "ع"}</span>
+      </button>
+
       {/* ════════ Section 1 — Split-screen welcome + sign-in ════════ */}
       <section className="min-h-screen w-full grid lg:grid-cols-2">
         {/* Left — brand + welcome */}
