@@ -18,6 +18,14 @@ DONOR_STATUS = (
     ("consented", "Consented"),
     ("unavailable", "Unavailable"),
 )
+# MoH review state for a registered donor, orthogonal to the clinical/consent
+# `status` above. A newly registered donor sits in "awaiting_moh" until the
+# Ministry of Health approves or rejects it, mirroring the living-donor flow.
+DONOR_MOH_REVIEW_STATUS = (
+    ("awaiting_moh", "Awaiting MoH"),
+    ("moh_approved", "MoH Approved"),
+    ("moh_rejected", "MoH Rejected"),
+)
 URGENCY = (
     ("routine", "Routine"),
     ("urgent", "Urgent"),
@@ -81,6 +89,22 @@ class Donor(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True
     )
     notes = models.TextField(blank=True, default="")
+
+    # ── MoH review workflow ──
+    # A registered donor is held in "awaiting_moh" until the Ministry of Health
+    # reviews and approves/rejects it. This is separate from the clinical
+    # `status` (consent/availability) above.
+    moh_review_status = models.CharField(
+        max_length=16, choices=DONOR_MOH_REVIEW_STATUS, default="awaiting_moh",
+    )
+    moh_decision_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="donor_decisions",
+    )
+    moh_decision_note = models.TextField(blank=True, default="")
+    moh_decision_at = models.DateTimeField(null=True, blank=True)
 
     # ── Allocation-scoring clinical fields ──
     # All optional. Required only if the donor is being evaluated for KDPI

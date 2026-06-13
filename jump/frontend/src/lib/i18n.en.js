@@ -384,6 +384,7 @@ export const en = {
   bd_step_complete: "All criteria met → patient advanced",
   // MoH coordination
   coord_living: "Living donors",
+  coord_donors: "Donors",
   // Round 3 — brain-death assignment / lock
   bd_initiate_title: "Initiate brain-death protocol",
   bd_initiate_btn: "Initiate brain-death protocol",

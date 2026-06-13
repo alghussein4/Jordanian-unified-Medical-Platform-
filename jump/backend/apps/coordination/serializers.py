@@ -21,6 +21,11 @@ class DonorSerializer(serializers.ModelSerializer):
     registering_hospital = serializers.PrimaryKeyRelatedField(read_only=True)
     registering_hospital_name = serializers.CharField(source="registering_hospital.name_en", read_only=True)
     is_dcd = serializers.BooleanField(read_only=True)
+    moh_review_status = serializers.CharField(read_only=True)
+    moh_review_status_label = serializers.CharField(source="get_moh_review_status_display", read_only=True)
+    moh_decision_note = serializers.CharField(read_only=True)
+    moh_decision_by_name = serializers.CharField(source="moh_decision_by.full_name", read_only=True)
+    moh_decision_at = serializers.DateTimeField(read_only=True)
 
     class Meta:
         model = Donor
@@ -34,6 +39,11 @@ class DonorSerializer(serializers.ModelSerializer):
             "registered_at",
             "registering_hospital",
             "registering_hospital_name",
+            "moh_review_status",
+            "moh_review_status_label",
+            "moh_decision_note",
+            "moh_decision_by_name",
+            "moh_decision_at",
             "notes",
             # Donor identity (Issue 5 — collected at registration, not via patient)
             "full_name",

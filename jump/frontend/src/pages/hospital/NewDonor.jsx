@@ -64,6 +64,7 @@ function DeceasedDonorWizard({ onBack }) {
   const [step, setStep] = useState(0);
   const [hospitals, setHospitals] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
   const [form, setForm] = useState({
     kind: "deceased_brain",
     full_name: "",
@@ -95,6 +96,7 @@ function DeceasedDonorWizard({ onBack }) {
 
   async function submit() {
     setBusy(true);
+    setErr("");
     try {
       const payload = {
         kind: form.kind,
@@ -110,6 +112,12 @@ function DeceasedDonorWizard({ onBack }) {
       };
       await api.post("/coordination/donors/", payload);
       nav("/app/donors");
+    } catch (e) {
+      const data = e?.response?.data;
+      const msg = data?.detail
+        || (data && typeof data === "object" ? Object.values(data).flat().join(" ") : "")
+        || "Could not register donor. Please try again.";
+      setErr(msg);
     } finally {
       setBusy(false);
     }
@@ -250,6 +258,12 @@ function DeceasedDonorWizard({ onBack }) {
               <span>I attest that all medical and consent prerequisites have been met under Jordanian organ donation law.</span>
             </label>
           </div>
+        )}
+
+        {err && (
+          <p className="mt-4 rounded-xl border border-[color-mix(in_oklch,var(--color-danger)_40%,transparent)] bg-[color-mix(in_oklch,var(--color-danger)_12%,var(--color-surface))] px-4 py-3 text-sm text-[var(--color-danger)]">
+            {err}
+          </p>
         )}
 
         <div className="mt-6 flex items-center justify-between">

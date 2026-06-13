@@ -11,16 +11,22 @@ export default function Dashboard() {
   const [patients, setPatients] = useState([]);
   const [matches, setMatches] = useState([]);
   const [_waiting, setWaiting] = useState([]);
+  const [awaitingDonors, setAwaitingDonors] = useState([]);
+  const [profiles, setProfiles] = useState([]);
 
   useEffect(() => {
     Promise.all([
       api.get("/patients/").then((r) => setPatients(r.data)).catch(()=>{}),
       api.get("/coordination/matches/").then((r) => setMatches(r.data)).catch(()=>{}),
       api.get("/coordination/waiting-list").then((r) => setWaiting(r.data)).catch(()=>{}),
+      api.get("/coordination/donors/?moh_review_status=awaiting_moh").then((r) => setAwaitingDonors(r.data)).catch(()=>{}),
+      api.get("/coordination/living-donor-profiles/").then((r) => setProfiles(Array.isArray(r.data) ? r.data : r.data.results || [])).catch(()=>{}),
     ]);
   }, []);
 
   const pending = matches.filter((m) => m.status === "awaiting_moh");
+  const pendingProfiles = profiles.filter((p) => p.status === "pending");
+  const awaitingTotal = pending.length + awaitingDonors.length + pendingProfiles.length;
 
   return (
     <div>
@@ -64,15 +70,33 @@ export default function Dashboard() {
             <h2 className="display text-lg font-semibold">{t("dash_awaiting_moh")}</h2>
             <Link to="/app/coordination" className="text-xs text-[var(--color-primary)]">{t("dash_coordination_link")}</Link>
           </div>
-          {pending.length === 0 && <p className="text-sm text-muted">{t("dash_nothing_pending")}</p>}
+          {awaitingTotal === 0 && <p className="text-sm text-muted">{t("dash_nothing_pending")}</p>}
           <ul className="space-y-3">
-            {pending.slice(0, 4).map((m) => (
-              <li key={m.id} className="rounded-xl border border-border p-3">
+            {awaitingDonors.slice(0, 4).map((d) => (
+              <li key={`d${d.id}`} className="rounded-xl border border-border p-3">
+                <div className="flex items-center justify-between">
+                  <p className="font-semibold">{d.full_name || d.patient?.full_name_en || `Donor #${d.id}`}</p>
+                  <Badge tone="warning">{t("dash_awaiting_moh_badge")}</Badge>
+                </div>
+                <p className="text-xs text-muted mt-1">Deceased donor · {(d.organs_pledged || []).map(organLabel).join(", ") || "—"} · {fmtDateTime(d.registered_at)}</p>
+              </li>
+            ))}
+            {pendingProfiles.slice(0, 3).map((p) => (
+              <li key={`p${p.id}`} className="rounded-xl border border-border p-3">
+                <div className="flex items-center justify-between">
+                  <p className="font-semibold">{p.patient_detail?.full_name_en || `Living donor #${p.id}`}</p>
+                  <Badge tone="warning">{t("dash_awaiting_moh_badge")}</Badge>
+                </div>
+                <p className="text-xs text-muted mt-1">Living donor · {p.organ_offered_label || p.organ_offered} · {fmtDateTime(p.created_at)}</p>
+              </li>
+            ))}
+            {pending.slice(0, 2).map((m) => (
+              <li key={`m${m.id}`} className="rounded-xl border border-border p-3">
                 <div className="flex items-center justify-between">
                   <p className="font-semibold">{organLabel(m.organ)}</p>
                   <Badge tone="warning">{t("dash_awaiting_moh_badge")}</Badge>
                 </div>
-                <p className="text-xs text-muted mt-1">Score {(m.compatibility_score*100).toFixed(0)}% · {fmtDateTime(m.created_at)}</p>
+                <p className="text-xs text-muted mt-1">Match · Score {(m.compatibility_score*100).toFixed(0)}% · {fmtDateTime(m.created_at)}</p>
               </li>
             ))}
           </ul>

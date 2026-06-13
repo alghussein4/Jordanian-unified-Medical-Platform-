@@ -36,6 +36,8 @@ EVENT_SUBJECTS = {
     "family_consent_package_ready":"JUMP — Family consent package ready",
     "living_donor_moh_approved":   "JUMP — Living donor application APPROVED",
     "living_donor_moh_rejected":   "JUMP — Living donor application rejected",
+    "donor_moh_approved":          "JUMP — Donor APPROVED by MoH",
+    "donor_moh_rejected":          "JUMP — Donor rejected by MoH",
     "new_donor_registered_portal": "JUMP — New donor registered via portal",
     "patient_file_generated":      "JUMP — Patient file generated",
     "blood_supply_request_to_moh": "JUMP — Blood supply request from hospital",

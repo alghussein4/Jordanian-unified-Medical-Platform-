@@ -20,27 +20,73 @@ const TONE = {
 const TABS = [
   { key: "active", label: "coord_active" },
   { key: "pending", label: "coord_pending" },
+  { key: "donors", label: "coord_donors" },
   { key: "history", label: "coord_history" },
   { key: "living", label: "coord_living" },
   { key: "kidney_alloc", label: "coord_kidney_alloc" },
   { key: "liver_alloc", label: "coord_liver_alloc" },
 ];
 
+const DONOR_REVIEW_TONE = {
+  awaiting_moh: "warning",
+  moh_approved: "success",
+  moh_rejected: "danger",
+};
+
+const PROFILE_TONE = {
+  pending: "warning",
+  approved: "success",
+  rejected: "danger",
+};
+
 export default function Coordination() {
   const { t } = useT();
   const [matches, setMatches] = useState([]);
   const [livingApps, setLivingApps] = useState([]);
+  const [donors, setDonors] = useState([]);
+  const [profiles, setProfiles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState("active");
   const [working, setWorking] = useState({});
 
   async function load() {
-    const [m, l] = await Promise.all([
+    const [m, l, d, p] = await Promise.all([
       api.get("/coordination/matches/"),
       api.get("/coordination/living-donors/").catch(() => ({ data: [] })),
+      api.get("/coordination/donors/").catch(() => ({ data: [] })),
+      api.get("/coordination/living-donor-profiles/").catch(() => ({ data: [] })),
     ]);
     setMatches(m.data);
     setLivingApps(Array.isArray(l.data) ? l.data : l.data.results || []);
+    setDonors(Array.isArray(d.data) ? d.data : d.data.results || []);
+    setProfiles(Array.isArray(p.data) ? p.data : p.data.results || []);
+  }
+
+  async function decideDonor(donor, decision) {
+    const note = decision === "reject"
+      ? prompt("Reason for rejection? (optional)") || ""
+      : prompt("Approval note? (optional)") || "";
+    setWorking((w) => ({ ...w, [`D${donor.id}`]: decision }));
+    try {
+      await api.post(`/coordination/donors/${donor.id}/${decision}/`, { moh_decision_note: note });
+      await load();
+    } catch (e) {
+      alert(e?.response?.data?.detail || "Could not update donor.");
+    } finally {
+      setWorking((w) => ({ ...w, [`D${donor.id}`]: null }));
+    }
+  }
+
+  async function decideProfile(p, decision) {
+    setWorking((w) => ({ ...w, [`P${p.id}`]: decision }));
+    try {
+      await api.patch(`/coordination/living-donor-profiles/${p.id}/`, { status: decision });
+      await load();
+    } catch (e) {
+      alert(e?.response?.data?.detail || "Could not update profile.");
+    } finally {
+      setWorking((w) => ({ ...w, [`P${p.id}`]: null }));
+    }
   }
 
   useEffect(() => { load().finally(()=>setLoading(false)); }, []);
@@ -100,6 +146,7 @@ export default function Coordination() {
         {TABS.map((tb) => {
           const count = tb.key === "active" ? matches.filter((m)=>["proposed","awaiting_moh","awaiting_family","approved"].includes(m.status)).length
                       : tb.key === "pending" ? matches.filter((m)=>m.status==="awaiting_moh").length
+                      : tb.key === "donors" ? donors.filter((d)=>d.moh_review_status==="awaiting_moh").length + profiles.filter((p)=>p.status==="pending").length
                       : tb.key === "living" ? livingApps.filter((a)=>a.status === "submitted_to_moh").length
                       : tb.key === "history" ? matches.filter((m)=>["connected","expired","cancelled"].includes(m.status)).length
                       : null;
@@ -117,7 +164,9 @@ export default function Coordination() {
         <AllocationPanel organ="kidney" />
       ) : tab === "liver_alloc" ? (
         <AllocationPanel organ="liver" />
-      ) : loading ? <Card><LoadingBlock /></Card> : tab === "living" ? (
+      ) : loading ? <Card><LoadingBlock /></Card> : tab === "donors" ? (
+        <DonorReviewList donors={donors} profiles={profiles} decideDonor={decideDonor} decideProfile={decideProfile} working={working} />
+      ) : tab === "living" ? (
         <LivingDonorList apps={livingApps} decide={decideLiving} working={working} />
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
@@ -200,6 +249,103 @@ function LivingDonorCard({ a, decide, working, compact = false }) {
           </Button>
           <Button variant="danger" onClick={() => decide(a, "moh_rejected")} disabled={!!working}>
             {working === "moh_rejected" ? "Rejecting…" : "Reject"}
+          </Button>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function DonorReviewList({ donors, profiles, decideDonor, decideProfile, working }) {
+  const awaiting = donors.filter((d) => d.moh_review_status === "awaiting_moh");
+  const decided = donors.filter((d) => d.moh_review_status && d.moh_review_status !== "awaiting_moh");
+  const pendingProfiles = profiles.filter((p) => p.status === "pending");
+  return (
+    <div className="space-y-6">
+      <section>
+        <h3 className="font-semibold mb-3">Deceased donors awaiting MoH <Badge tone="warning" className="ml-2">{awaiting.length}</Badge></h3>
+        {awaiting.length === 0 ? (
+          <Card className="text-center"><p className="text-muted text-sm">No deceased donors awaiting review.</p></Card>
+        ) : (
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            {awaiting.map((d) => <DonorReviewCard key={d.id} d={d} decide={decideDonor} working={working[`D${d.id}`]} />)}
+          </div>
+        )}
+      </section>
+      <section>
+        <h3 className="font-semibold mb-3">Living donors awaiting MoH <Badge tone="warning" className="ml-2">{pendingProfiles.length}</Badge></h3>
+        {pendingProfiles.length === 0 ? (
+          <Card className="text-center"><p className="text-muted text-sm">No living-donor profiles awaiting review.</p></Card>
+        ) : (
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            {pendingProfiles.map((p) => <ProfileReviewCard key={p.id} p={p} decide={decideProfile} working={working[`P${p.id}`]} />)}
+          </div>
+        )}
+      </section>
+      {decided.length > 0 && (
+        <section>
+          <h3 className="font-semibold mb-3">Reviewed deceased donors <Badge tone="muted" className="ml-2">{decided.length}</Badge></h3>
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            {decided.slice(0, 8).map((d) => <DonorReviewCard key={d.id} d={d} decide={decideDonor} working={working[`D${d.id}`]} compact />)}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function DonorReviewCard({ d, decide, working, compact = false }) {
+  const tone = DONOR_REVIEW_TONE[d.moh_review_status] || "muted";
+  const name = d.full_name || d.patient?.full_name_en || `Donor #${d.id}`;
+  return (
+    <Card>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-xs uppercase tracking-widest text-muted">Donor #{d.id}</p>
+          <p className="display text-xl font-bold">{name}</p>
+          <p className="text-xs text-muted">{(d.kind || "").replace(/_/g, " ")} · {(d.organs_pledged || []).map(organLabel).join(", ")}</p>
+        </div>
+        <Badge tone={tone}>{(d.moh_review_status_label || d.moh_review_status || "").replace(/_/g, " ")}</Badge>
+      </div>
+      <p className="text-sm mt-3"><span className="text-muted">Hospital:</span> {d.registering_hospital_name || "—"} · <span className="text-muted">Blood:</span> {d.blood_type || "—"}</p>
+      <p className="text-xs text-muted mt-1">Registered {fmtDateTime(d.registered_at)}</p>
+      {d.moh_decision_note && <p className="text-xs text-muted mt-2 italic">Note: {d.moh_decision_note}</p>}
+      {!compact && d.moh_review_status === "awaiting_moh" && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Button onClick={() => decide(d, "approve")} disabled={!!working}>
+            {working === "approve" ? "Approving…" : <><Icon.Check /> Approve</>}
+          </Button>
+          <Button variant="danger" onClick={() => decide(d, "reject")} disabled={!!working}>
+            {working === "reject" ? "Rejecting…" : "Reject"}
+          </Button>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function ProfileReviewCard({ p, decide, working }) {
+  const tone = PROFILE_TONE[p.status] || "muted";
+  const name = p.patient_detail?.full_name_en || `Patient #${p.patient}`;
+  return (
+    <Card>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-xs uppercase tracking-widest text-muted">Living donor #{p.id}</p>
+          <p className="display text-xl font-bold">{name}</p>
+          <p className="text-xs text-muted">{p.organ_offered_label || p.organ_offered} · {p.hospital_name || "—"}</p>
+        </div>
+        <Badge tone={tone}>{(p.status_label || p.status || "").replace(/_/g, " ")}</Badge>
+      </div>
+      <p className="text-sm mt-3"><span className="text-muted">Recipient:</span> {p.recipient_name} {p.recipient_relationship ? `(${p.recipient_relationship})` : ""}</p>
+      <p className="text-xs text-muted mt-1">Registered {fmtDateTime(p.created_at)}</p>
+      {p.status === "pending" && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Button onClick={() => decide(p, "approved")} disabled={!!working}>
+            {working === "approved" ? "Approving…" : <><Icon.Check /> Approve</>}
+          </Button>
+          <Button variant="danger" onClick={() => decide(p, "rejected")} disabled={!!working}>
+            {working === "rejected" ? "Rejecting…" : "Reject"}
           </Button>
         </div>
       )}

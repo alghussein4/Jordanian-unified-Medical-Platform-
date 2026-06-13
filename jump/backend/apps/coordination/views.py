@@ -104,6 +104,20 @@ class LivingDonorProfileViewSet(viewsets.ModelViewSet):
                 hospital=hospital, registered_by=user, status=status_value,
             )
             record(self.request, "living_donor_profile.create", "LivingDonorProfile", obj.id)
+        # Notify the Ministry of Health that a living-donor profile awaits
+        # review. A freshly registered profile is "pending" == awaiting MoH.
+        try:
+            recipients = notify.moh_assigned_to(hospital) or notify.all_moh()
+            notify.send_to_many(
+                "donor_case_submitted_to_moh", recipients,
+                case_id=obj.id, case_type="living_donor_profile",
+                sender_user=user,
+            )
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception(
+                "living-donor profile create notify failed id=%s", obj.id,
+            )
 
     def perform_update(self, serializer):
         # Re-validate hospital scoping for the patient FK on every update,
@@ -123,6 +137,7 @@ class LivingDonorProfileViewSet(viewsets.ModelViewSet):
                     )
 
         new_status = self.request.data.get("status")
+        before_status = serializer.instance.status
         if new_status in ("approved", "rejected") and self.request.user.role != "MOH":
             raise PermissionDenied(
                 "Only the Ministry of Health can approve or reject a living-donor profile."
@@ -130,6 +145,27 @@ class LivingDonorProfileViewSet(viewsets.ModelViewSet):
         with transaction.atomic():
             obj = serializer.save()
             record(self.request, "living_donor_profile.update", "LivingDonorProfile", obj.id)
+        # When MoH decides, notify the registering hospital. Best-effort.
+        try:
+            if before_status != obj.status and obj.status in ("approved", "rejected"):
+                event = (
+                    "donor_moh_approved" if obj.status == "approved"
+                    else "donor_moh_rejected"
+                )
+                recipients = (
+                    ([obj.registered_by] if obj.registered_by_id else [])
+                    + notify.role_at(obj.hospital, "HOSPITAL_COORDINATOR")
+                )
+                notify.send_to_many(
+                    event, recipients,
+                    case_id=obj.id, case_type="living_donor_profile",
+                    sender_user=self.request.user,
+                )
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception(
+                "living-donor profile decision notify failed id=%s", obj.id,
+            )
 
     @action(detail=True, methods=["get"])
     def timeline(self, request, pk=None):
@@ -247,7 +283,11 @@ class DonorViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = _hospital_donor_queryset(self.request.user)
-        return apply_moh_hospital_scope(qs, self.request, "registering_hospital")
+        qs = apply_moh_hospital_scope(qs, self.request, "registering_hospital")
+        review = self.request.query_params.get("moh_review_status")
+        if review:
+            qs = qs.filter(moh_review_status=review)
+        return qs
 
     def _assert_donor_ownership(self, donor):
         user = self.request.user
@@ -279,8 +319,23 @@ class DonorViewSet(viewsets.ModelViewSet):
             donor = serializer.save(
                 attending_user=user if user.is_authenticated else None,
                 registering_hospital=hospital,
+                moh_review_status="awaiting_moh",
             )
             record(self.request, "donor.create", "Donor", donor.id, after=DonorSerializer(donor).data)
+        # Notify the Ministry of Health that a new donor awaits review. Failures
+        # are logged but never block the registration response.
+        try:
+            recipients = notify.moh_assigned_to(hospital) or notify.all_moh()
+            notify.send_to_many(
+                "donor_case_submitted_to_moh", recipients,
+                case_id=donor.id, case_type="deceased_donor",
+                sender_user=user if user.is_authenticated else None,
+            )
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception(
+                "donor create notify failed donor=%s", donor.id,
+            )
 
     def update(self, request, *args, **kwargs):
         donor = self.get_object()
@@ -293,6 +348,69 @@ class DonorViewSet(viewsets.ModelViewSet):
         donor = self.get_object()
         self._assert_donor_ownership(donor)
         return super().destroy(request, *args, **kwargs)
+
+    @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated, IsMoh])
+    def approve(self, request, pk=None):  # pylint: disable=unused-argument
+        return self._moh_decision(
+            request, "moh_approved", "donor.moh_approve", "donor_moh_approved",
+        )
+
+    @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated, IsMoh])
+    def reject(self, request, pk=None):  # pylint: disable=unused-argument
+        return self._moh_decision(
+            request, "moh_rejected", "donor.moh_reject", "donor_moh_rejected",
+        )
+
+    def _moh_decision(self, request, new_status, audit_action, event):
+        """Shared MoH approve/reject path for a registered donor. Only MoH may
+        reach this (enforced by the action permission_classes)."""
+        donor = self.get_object()
+        note = (request.data.get("moh_decision_note") or "")[:1000]
+        # Idempotent: repeating the same decision is a no-op (no metadata
+        # rewrite, no re-notification).
+        if donor.moh_review_status == new_status:
+            return Response(DonorSerializer(donor).data)
+        # A donor may only be decided once, while it is awaiting review. Once
+        # approved or rejected the decision is final and cannot be flipped.
+        if donor.moh_review_status != "awaiting_moh":
+            return Response(
+                {"detail": "This donor has already been reviewed by MoH."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        with transaction.atomic():
+            before = DonorSerializer(donor).data
+            donor.moh_review_status = new_status
+            donor.moh_decision_by = request.user
+            donor.moh_decision_at = timezone.now()
+            donor.moh_decision_note = note
+            donor.save(update_fields=[
+                "moh_review_status", "moh_decision_by",
+                "moh_decision_at", "moh_decision_note",
+            ])
+            record(
+                request, audit_action, "Donor", donor.id,
+                before=before, after=DonorSerializer(donor).data,
+            )
+        # Notify the registering hospital of the MoH decision.
+        try:
+            hosp = donor.registering_hospital
+            recipients = (
+                notify.role_at(hosp, "HOSPITAL_COORDINATOR")
+                + notify.doctors_at(hosp)
+                + ([donor.attending_user] if donor.attending_user_id else [])
+            )
+            notify.send_to_many(
+                event, recipients,
+                case_id=donor.id, case_type="deceased_donor",
+                sender_user=request.user,
+                extra_context={"reason": note} if note else None,
+            )
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception(
+                "donor decision notify failed donor=%s", donor.id,
+            )
+        return Response(DonorSerializer(donor).data)
 
 
 class WaitingListView(generics.ListAPIView):

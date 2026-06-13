@@ -19,6 +19,12 @@ const STATUS_TONE = {
   rejected: "danger",
 };
 
+const MOH_REVIEW_TONE = {
+  awaiting_moh: "warning",
+  moh_approved: "success",
+  moh_rejected: "danger",
+};
+
 const ORGAN_OPTIONS = [
   { value: "kidney", label: "Kidney" },
   { value: "liver_partial", label: "Liver (partial)" },
@@ -154,8 +160,18 @@ export default function Donors() {
                     </p>
                     <p className="text-xs text-muted">{KIND[d.kind] || d.kind} · {d.registering_hospital_name || "—"}</p>
                   </div>
-                  <Badge tone={TONE[d.status] || "muted"}>{d.status}</Badge>
+                  <div className="flex flex-col items-end gap-1.5">
+                    {d.moh_review_status && (
+                      <Badge tone={MOH_REVIEW_TONE[d.moh_review_status] || "muted"}>
+                        {(d.moh_review_status_label || d.moh_review_status).replace(/_/g, " ")}
+                      </Badge>
+                    )}
+                    <Badge tone={TONE[d.status] || "muted"}>{d.status}</Badge>
+                  </div>
                 </div>
+                {d.moh_decision_note && (
+                  <p className="mt-2 text-xs text-muted italic">MoH note: {d.moh_decision_note}</p>
+                )}
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {(d.organs_pledged || []).map((o) => (
                     <span key={o} className="text-[0.65rem] uppercase tracking-widest rounded-full border border-border px-2 py-0.5">{o}</span>
