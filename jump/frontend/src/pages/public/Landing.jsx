@@ -136,7 +136,7 @@ export default function Landing() {
   }, [faqs]);
 
   return (
-    <div className="min-h-screen w-full bg-bg text-text" dir={ar ? "rtl" : "ltr"}>
+    <div className="min-h-screen w-full bg-bg text-text" dir={ar ? "rtl" : "ltr"} lang={ar ? "ar" : "en"}>
       {/* Login-page language toggle — small pill fixed in the top corner. */}
       <button
         type="button"
