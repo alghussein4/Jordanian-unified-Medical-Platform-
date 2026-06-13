@@ -102,6 +102,10 @@ def detect_organ_focus(text: str) -> str:
 
 def extract_all_fields(text: str, organ: str = "other") -> dict[str, dict]:
     """Run the right extractor based on organ type."""
+    # Never fabricate fields (including "false" booleans) from empty text —
+    # that would make every unreadable document produce an identical set.
+    if not text or not text.strip():
+        return {}
     if organ == "kidney":
         return extract_kidney_fields(text)
     if organ == "liver":

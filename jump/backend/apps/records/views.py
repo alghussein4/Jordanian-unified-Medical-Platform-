@@ -183,24 +183,30 @@ class DocumentViewSet(viewsets.ModelViewSet):
                     except Exception:
                         pass
 
-                if not raw_text.strip():
+                # Only extract from text we actually read. Fabricating fields
+                # (e.g. "cysts_present: false") from an unreadable scan would
+                # make every failed upload show an identical field set — the
+                # caller surfaces "could not read" on an empty field list.
+                raw_ok = bool(raw_text.strip())
+                if not raw_ok:
                     raw_text = "(OCR produced no text — please check the uploaded file quality)"
 
-                organ = detect_organ_focus(raw_text)
+                organ = detect_organ_focus(raw_text) if raw_ok else "other"
                 doc.raw_text = raw_text
                 doc.organ_focus = organ
                 doc.save(update_fields=["raw_text", "organ_focus"])
 
-                structured = extract_all_fields(raw_text, organ)
-                for field_key, field_data in structured.items():
-                    ExtractedField.objects.create(
-                        document=doc,
-                        field_key=field_key,
-                        field_value=str(field_data["value"]),
-                        confidence=field_data["confidence"],
-                    )
+                if raw_ok:
+                    structured = extract_all_fields(raw_text, organ)
+                    for field_key, field_data in structured.items():
+                        ExtractedField.objects.create(
+                            document=doc,
+                            field_key=field_key,
+                            field_value=str(field_data["value"]),
+                            confidence=field_data["confidence"],
+                        )
 
-                chunks = chunk_text(raw_text)
+                chunks = chunk_text(raw_text) if raw_ok else []
                 if chunks:
                     try:
                         vectors = embed_batch(chunks)
